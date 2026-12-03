@@ -61,6 +61,20 @@ else()
     list(APPEND SOURCES src/vcam/vcam_sink_linux.cpp src/audio/audio_sink_linux.cpp)
 endif()
 
+if(WIN32)
+    add_library(ssrcam_vcam SHARED
+        src/vcam/win_dshow/dshow_filter.cpp
+        src/vcam/win_dshow/dll_main.cpp
+        src/vcam/win_dshow/ssrcam_vcam.def
+    )
+    target_include_directories(ssrcam_vcam PRIVATE src)
+    target_link_libraries(ssrcam_vcam PRIVATE strmiids ole32 oleaut32 uuid)
+    if(MINGW)
+        target_link_options(ssrcam_vcam PRIVATE -Wl,--kill-at)
+    endif()
+    set_target_properties(ssrcam_vcam PROPERTIES PREFIX "" OUTPUT_NAME "ssrcam_vcam")
+endif()
+
 add_executable(ssrcam ${SOURCES} ${SERVER_JAR_HEADER})
 add_dependencies(ssrcam embed_server_jar)
 if(WIN32)
