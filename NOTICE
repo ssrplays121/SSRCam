@@ -1,0 +1,68 @@
+SSRCam
+Copyright (C) 2026 SSRCam Contributors
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+================================================================================
+Third-Party Open-Source Components & Attributions
+================================================================================
+
+SSRCam uses or integrates the following open-source projects:
+
+1. Genymobile/scrcpy (scrcpy-server)
+   - License: Apache License 2.0
+   - Source:  https://github.com/Genymobile/scrcpy
+   - Usage:   Android device-side camera/microphone capture server (embedded at build time)
+
+2. VirtualDrivers/Virtual-Audio-Driver
+   - License: MIT License
+   - Source:  https://github.com/VirtualDrivers/Virtual-Audio-Driver
+   - Usage:   Windows virtual microphone/speaker kernel audio driver
+
+3. Dear ImGui (ocornut/imgui)
+   - License: MIT License
+   - Source:  https://github.com/ocornut/imgui
+   - Usage:   Immediate-mode graphical user interface (third_party/imgui)
+
+4. GLAD (Dav1dde/glad)
+   - License: MIT License
+   - Source:  https://github.com/Dav1dde/glad
+   - Usage:   OpenGL 3.3 Core function loader (third_party/glad)
+
+5. doctest (doctest/doctest)
+   - License: MIT License
+   - Source:  https://github.com/doctest/doctest
+   - Usage:   Single-header C++ unit testing framework (third_party/doctest)
+
+6. libusb (libusb/libusb)
+   - License: LGPL-2.1-or-later
+   - Source:  https://github.com/libusb/libusb
+   - Usage:   Direct USB ADB transport without external adb binary
+
+7. FFmpeg (FFmpeg/FFmpeg)
+   - License: LGPL-2.1-or-later / GPL
+   - Source:  https://ffmpeg.org/
+   - Usage:   H.264 video decoding and pixel format conversion
+
+8. Opus (xiph/opus)
+   - License: BSD-3-Clause
+   - Source:  https://opus-codec.org/
+   - Usage:   Low-latency Opus audio decoding
+
+9. GLFW (glfw/glfw)
+   - License: Zlib License
+   - Source:  https://www.glfw.org/
+   - Usage:   Cross-platform window and OpenGL context management
+
+10. OpenSSL (openssl/openssl)
+    - License: Apache License 2.0
+    - Source:  https://www.openssl.org/
+    - Usage:   RSA-2048 ADB authentication key generation and token signing
+
+11. v4l2loopback (umlaeute/v4l2loopback)
+    - License: GPL-2.0-only
+    - Source:  https://github.com/umlaeute/v4l2loopback
+    - Usage:   Linux kernel virtual camera device
