@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(SSRCam VERSION 0.1.0 LANGUAGES C CXX) # x-release-please-version
+project(SSRCam VERSION 1.0.0 LANGUAGES C CXX) # x-release-please-version
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
