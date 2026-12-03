@@ -27,7 +27,7 @@ jobs:
         uses: rhysd/actionlint@v1.7.7
 
       - name: Lint Markdown
-        uses: DavidAnson/markdownlint-cli2-action@v19
+        uses: DavidAnson/markdownlint-cli2-action@v25
 
       - name: Validate Conventional Commits on PRs
         if: github.event_name == 'pull_request'
