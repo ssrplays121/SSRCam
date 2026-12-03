@@ -9,8 +9,13 @@ namespace ssrcam {
 std::unique_ptr<DeviceSocket> DeviceSocket::Open(adb::AdbTransport& transport) {
     auto stream = transport.OpenStream("localabstract:scrcpy");
     if (!stream) return nullptr;
+    return FromStream(std::move(stream));
+}
+
+std::unique_ptr<DeviceSocket> DeviceSocket::FromStream(std::shared_ptr<adb::AdbStream> stream) {
+    if (!stream) return nullptr;
     auto sock = std::make_unique<DeviceSocket>();
-    sock->stream_ = stream;
+    sock->stream_ = std::move(stream);
     return sock;
 }
 

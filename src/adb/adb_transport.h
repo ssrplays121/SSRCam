@@ -41,6 +41,24 @@ public:
     bool IsOpen() const { return open_.load(); }
     bool IsEof();
 
+    // Test-only in-memory stream helpers (no USB transport required).
+    static std::shared_ptr<AdbStream> CreateForTest() {
+        auto s = std::make_shared<AdbStream>();
+        s->open_.store(true);
+        return s;
+    }
+    void PushTestBytes(const uint8_t* data, size_t len, bool close_after = false) {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (data && len > 0) {
+            rx_buffer_.insert(rx_buffer_.end(), data, data + len);
+        }
+        if (close_after) {
+            peer_closed_ = true;
+            open_.store(false);
+        }
+        cv_.notify_all();
+    }
+
 private:
     friend class AdbTransport;
     class AdbTransport* transport_ = nullptr;

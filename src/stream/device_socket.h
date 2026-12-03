@@ -15,6 +15,7 @@ namespace ssrcam {
 class DeviceSocket {
 public:
     static std::unique_ptr<DeviceSocket> Open(adb::AdbTransport& transport);
+    static std::unique_ptr<DeviceSocket> FromStream(std::shared_ptr<adb::AdbStream> stream);
 
     // Fills exactly `len` bytes or returns false on EOF/error/timeout.
     // If out_eof is non-null, sets *out_eof = true when the underlying stream

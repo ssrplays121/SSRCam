@@ -43,7 +43,7 @@ bool TryRegisterVcamDll(HMODULE* out_dll, std::string* error) {
         if (error) *error = "ssrcam_vcam.dll missing DllRegisterServer";
         return false;
     }
-    HRESULT hr = reinterpret_cast<DllRegisterProc>(proc)();
+    HRESULT hr = reinterpret_cast<DllRegisterProc>(reinterpret_cast<void*>(proc))();
     if (FAILED(hr)) {
         if (error) {
             *error = "ssrcam_vcam.dll registration failed (hr=0x" +
