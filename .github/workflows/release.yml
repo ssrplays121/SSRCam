@@ -1,0 +1,152 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-24.04
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  package-windows:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-libusb
+            mingw-w64-x86_64-ffmpeg
+            mingw-w64-x86_64-opus
+            mingw-w64-x86_64-glfw
+            mingw-w64-x86_64-openssl
+
+      - name: Download & verify scrcpy-server
+        shell: pwsh
+        run: |
+          $config = Get-Content -Path .\config\upstreams.json -Raw | ConvertFrom-Json
+          $srv = $config.components | Where-Object { $_.name -eq "scrcpy-server" }
+          New-Item -ItemType Directory -Path resources -Force | Out-Null
+          Invoke-WebRequest -Uri $srv.url -OutFile resources/scrcpy-server.jar -UseBasicParsing
+          $actual = (Get-FileHash -Path resources/scrcpy-server.jar -Algorithm SHA256).Hash.ToUpperInvariant()
+          if ($actual -ne $srv.sha256.ToUpperInvariant()) { throw "scrcpy-server.jar SHA-256 mismatch" }
+
+      - name: Build & Test Release
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSSRCAM_WARNINGS_AS_ERRORS=ON -DSSRCAM_BUILD_TESTS=ON
+          cmake --build build -j
+          ctest --test-dir build --output-on-failure
+
+      - name: Package Windows Release
+        shell: pwsh
+        run: |
+          $tag = "${{ needs.release-please.outputs.tag_name }}"
+          $stage = "dist/SSRCam-$tag-windows-x64"
+          New-Item -ItemType Directory -Path "$stage/scripts" -Force | Out-Null
+          Copy-Item build/SSRCam.exe, build/ssrcam_vcam.dll, LICENSE, NOTICE, README.md, CHANGELOG.md -Destination $stage
+          Copy-Item scripts/install_audio_driver.ps1 -Destination "$stage/scripts/"
+          # Bundle MinGW64 runtime DLLs
+          $mingwBin = "C:\msys64\mingw64\bin"
+          $deps = & bash -c "ldd build/SSRCam.exe | grep '/mingw64/bin/' | awk '{print \$3}'"
+          foreach ($d in $deps) {
+              $winPath = $d -replace '^/mingw64/bin/', "$mingwBin\"
+              if (Test-Path $winPath) { Copy-Item $winPath -Destination $stage -Force }
+          }
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist/SSRCam-$tag-windows-x64.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: dist/SSRCam-*.zip
+
+  package-linux:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config \
+            libusb-1.0-0-dev libavcodec-dev libavutil-dev libavformat-dev \
+            libswscale-dev libopus-dev libglfw3-dev libssl-dev libpulse-dev libgl-dev
+
+      - name: Download & verify scrcpy-server
+        shell: pwsh
+        run: |
+          $config = Get-Content -Path .\config\upstreams.json -Raw | ConvertFrom-Json
+          $srv = $config.components | Where-Object { $_.name -eq "scrcpy-server" }
+          New-Item -ItemType Directory -Path resources -Force | Out-Null
+          Invoke-WebRequest -Uri $srv.url -OutFile resources/scrcpy-server.jar -UseBasicParsing
+          $actual = (Get-FileHash -Path resources/scrcpy-server.jar -Algorithm SHA256).Hash.ToUpperInvariant()
+          if ($actual -ne $srv.sha256.ToUpperInvariant()) { throw "scrcpy-server.jar SHA-256 mismatch" }
+
+      - name: Build & Test Release
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSSRCAM_WARNINGS_AS_ERRORS=ON -DSSRCAM_BUILD_TESTS=ON
+          cmake --build build -j
+          ctest --test-dir build --output-on-failure
+
+      - name: Package Linux Release
+        run: |
+          TAG="${{ needs.release-please.outputs.tag_name }}"
+          STAGE="dist/SSRCam-${TAG}-linux-x64"
+          mkdir -p "$STAGE"
+          cp build/ssrcam LICENSE NOTICE README.md CHANGELOG.md "$STAGE/"
+          tar -czf "dist/SSRCam-${TAG}-linux-x64.tar.gz" -C dist "SSRCam-${TAG}-linux-x64"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release
+          path: dist/SSRCam-*.tar.gz
+
+  publish-assets:
+    needs: [release-please, package-windows, package-linux]
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt and upload to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd artifacts
+          sha256sum SSRCam-* > SHA256SUMS.txt
+          gh release upload "${{ needs.release-please.outputs.tag_name }}" SSRCam-* SHA256SUMS.txt --clobber
