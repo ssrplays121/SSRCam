@@ -9,25 +9,25 @@
 #include <thread>
 #include <vector>
 
-namespace scrcpycam {
+namespace ssrcam {
 namespace {
 
 class LinuxAudioSink : public AudioSink {
 public:
-    std::string EndpointName() const override { return "Scrcpy_Microphone (PulseAudio)"; }
+    std::string EndpointName() const override { return "SSRCam Microphone"; }
 
     bool Start(RingBufferI16& source, std::string* error) override {
         int rc = std::system(
-            "pactl load-module module-null-sink sink_name=ScrcpySink "
-            "sink_properties=device.description='Scrcpy_Virtual_Mic'");
+            "pactl load-module module-null-sink sink_name=SSRCamSink "
+            "sink_properties=device.description='SSRCam_Virtual_Mic'");
         if (rc != 0) {
             if (error) *error = "pactl load-module (null-sink) failed";
             return false;
         }
         rc = std::system(
-            "pactl load-module module-remap-source master=ScrcpySink.monitor "
-            "source_name=ScrcpyMicInput "
-            "source_properties=device.description='Scrcpy_Microphone'");
+            "pactl load-module module-remap-source master=SSRCamSink.monitor "
+            "source_name=SSRCamMicInput "
+            "source_properties=device.description='SSRCam Microphone'");
         if (rc != 0) {
             std::system("pactl unload-module module-null-sink");
             if (error) *error = "pactl load-module (remap-source) failed";
@@ -42,8 +42,8 @@ public:
         spec.channels = kAudioChannels;
 
         int pa_err = 0;
-        pa_ = pa_simple_new(nullptr, "ScrcpyCam", PA_STREAM_PLAYBACK, "ScrcpySink",
-                            "scrcpy microphone", &spec, nullptr, nullptr, &pa_err);
+        pa_ = pa_simple_new(nullptr, "ssrcam", PA_STREAM_PLAYBACK, "SSRCamSink",
+                            "SSRCam Microphone", &spec, nullptr, nullptr, &pa_err);
         if (!pa_) {
             if (error) *error = std::string("pa_simple_new failed: ") + pa_strerror(pa_err);
             return false;
@@ -90,9 +90,9 @@ private:
 } // namespace
 
 std::vector<AudioEndpointInfo> AudioSink::EnumerateOutputEndpoints() {
-    return {{"default", "Scrcpy_Microphone (PulseAudio)", true}};
+    return {{"default", "SSRCam Microphone", true}};
 }
 
 std::unique_ptr<AudioSink> AudioSink::Create() { return std::make_unique<LinuxAudioSink>(); }
 
-} // namespace scrcpycam
+} // namespace ssrcam

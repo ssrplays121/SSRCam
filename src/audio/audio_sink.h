@@ -5,7 +5,7 @@
 
 #include "audio/ring_buffer.h"
 
-namespace scrcpycam {
+namespace ssrcam {
 
 struct AudioEndpointInfo {
     std::string id;
@@ -28,4 +28,4 @@ public:
     static std::unique_ptr<AudioSink> Create();
 };
 
-} // namespace scrcpycam
+} // namespace ssrcam

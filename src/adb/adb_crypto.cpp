@@ -47,7 +47,7 @@ std::string Base64Encode(const uint8_t* data, size_t len) {
 std::string LocalUserHost() {
     const char* user = std::getenv("USER");
     if (!user) user = std::getenv("USERNAME");
-    if (!user) user = "scrcpycam";
+    if (!user) user = "ssrcam";
     char host[256] = "host";
 #if defined(_WIN32)
     DWORD sz = sizeof(host);

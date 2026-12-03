@@ -27,7 +27,7 @@
 #define AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY 0x08000000
 #endif
 
-namespace scrcpycam {
+namespace ssrcam {
 namespace {
 
 constexpr const wchar_t* kEndpointHints[] = {
@@ -436,4 +436,4 @@ std::vector<AudioEndpointInfo> AudioSink::EnumerateOutputEndpoints() {
 
 std::unique_ptr<AudioSink> AudioSink::Create() { return std::make_unique<WinAudioSink>(); }
 
-} // namespace scrcpycam
+} // namespace ssrcam

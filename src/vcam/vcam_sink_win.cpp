@@ -14,7 +14,7 @@
 #include <cstring>
 #include <mutex>
 
-namespace scrcpycam {
+namespace ssrcam {
 namespace {
 
 constexpr wchar_t kSharedMemName[] = L"OBSVirtualCamVideo";
@@ -78,7 +78,7 @@ bool TryRegisterVcamDll(HMODULE* out_dll, std::string* error) {
     if (!dll) {
         if (error) {
             *error = "OBS Virtual Camera filter not registered and obs-virtualcam-module64.dll "
-                     "was not found (install OBS Studio or place DLL next to scrcpycam.exe)";
+                     "was not found (install OBS Studio or place DLL next to ssrcam.exe)";
         }
         return false;
     }
@@ -266,4 +266,4 @@ private:
 
 std::unique_ptr<VCamSink> VCamSink::Create() { return std::make_unique<WinVCamSink>(); }
 
-} // namespace scrcpycam
+} // namespace ssrcam

@@ -5,7 +5,7 @@
 
 #include "device_socket.h"
 
-namespace scrcpycam {
+namespace ssrcam {
 
 // Wire framing constants verified against embedded scrcpy-server.jar (v4.1):
 //   Streamer.PACKET_FLAG_SESSION   = 0x8000000000000000
@@ -97,4 +97,4 @@ inline PacketReadStatus ReadScrcpyPacket(DeviceSocket& sock, ScrcpyPacket* out,
     return PacketReadStatus::kOk;
 }
 
-} // namespace scrcpycam
+} // namespace ssrcam

@@ -4,7 +4,7 @@
 #include <chrono>
 #include <cstring>
 
-namespace scrcpycam {
+namespace ssrcam {
 
 std::unique_ptr<DeviceSocket> DeviceSocket::Open(adb::AdbTransport& transport) {
     auto stream = transport.OpenStream("localabstract:scrcpy");
@@ -78,4 +78,4 @@ void DeviceSocket::Close() {
     if (stream_) stream_->Close();
 }
 
-} // namespace scrcpycam
+} // namespace ssrcam

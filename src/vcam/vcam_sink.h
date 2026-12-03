@@ -3,7 +3,7 @@
 #include <memory>
 #include <string>
 
-namespace scrcpycam {
+namespace ssrcam {
 
 // One decoded NV12 frame, ready to hand to the OS virtual-camera driver.
 // linesize may exceed width due to decoder padding/alignment — sinks must
@@ -36,4 +36,4 @@ public:
     static std::unique_ptr<VCamSink> Create();
 };
 
-} // namespace scrcpycam
+} // namespace ssrcam

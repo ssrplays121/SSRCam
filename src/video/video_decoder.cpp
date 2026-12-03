@@ -2,12 +2,12 @@
 
 #include <cstring>
 
-namespace scrcpycam {
+namespace ssrcam {
 
 namespace {
-#if defined(SCRCPYCAM_USE_D3D11VA)
+#if defined(SSRCAM_USE_D3D11VA)
 constexpr AVHWDeviceType kHwType = AV_HWDEVICE_TYPE_D3D11VA;
-#elif defined(SCRCPYCAM_USE_VAAPI)
+#elif defined(SSRCAM_USE_VAAPI)
 constexpr AVHWDeviceType kHwType = AV_HWDEVICE_TYPE_VAAPI;
 #else
 constexpr AVHWDeviceType kHwType = AV_HWDEVICE_TYPE_NONE;
@@ -275,4 +275,4 @@ void VideoDecoder::Shutdown() {
     codec_ = nullptr;
 }
 
-} // namespace scrcpycam
+} // namespace ssrcam

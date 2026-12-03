@@ -5,7 +5,7 @@
 
 #include "adb/adb_transport.h"
 
-namespace scrcpycam {
+namespace ssrcam {
 
 // scrcpy-server, run with tunnel_forward=true, LISTENs on the device at
 // localabstract:scrcpy and accepts one connection per enabled stream (video
@@ -34,4 +34,4 @@ private:
     size_t pending_off_ = 0;
 };
 
-} // namespace scrcpycam
+} // namespace ssrcam

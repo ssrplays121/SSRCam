@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace scrcpycam {
+namespace ssrcam {
 
 namespace {
 const Resolution kResolutionOptions[] = {{1280, 720}, {1920, 1080}, {3840, 2160}};
@@ -61,7 +61,7 @@ void DrawControlPanel(AppController& controller) {
 
     ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(860, 580), ImGuiCond_FirstUseEver);
-    ImGui::Begin("ScrcpyCam - Ultra-Low Latency VCam");
+    ImGui::Begin("ssrcam - Ultra-Low Latency VCam");
 
     ImGui::SeparatorText("Device Selection");
     std::string preview = (selected_device_idx >= 0 &&
@@ -88,7 +88,7 @@ void DrawControlPanel(AppController& controller) {
     }
     ImGui::EndDisabled();
 
-    ImGui::Text("Status: [%s]  |  Interface: libusb-1.0 Direct", StateLabel(metrics.state));
+    ImGui::Text("Status: [%s]  |  USB Transport: Direct", StateLabel(metrics.state));
 
     ImGui::SeparatorText("Video Configuration");
     int facing_idx = settings.facing == CameraFacing::kBack ? 0 : 1;
@@ -115,7 +115,7 @@ void DrawControlPanel(AppController& controller) {
     }
     settings.fps = kFpsOptions[fps_idx];
     ImGui::Checkbox("Prefer Hardware H.264 Decode (D3D11VA / VAAPI)", &settings.hw_accel);
-    ImGui::Text("Virtual Camera Target: OBS Virtual Camera (NV12)");
+    ImGui::Text("Virtual Camera Target: SSRCam Camera (NV12)");
 
     ImGui::SeparatorText("Audio Configuration");
     ImGui::Checkbox("Enable Device Microphone", &settings.enable_audio);
@@ -162,4 +162,4 @@ void DrawControlPanel(AppController& controller) {
     ImGui::End();
 }
 
-} // namespace scrcpycam
+} // namespace ssrcam

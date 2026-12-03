@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <string>
 
-namespace scrcpycam {
+namespace ssrcam {
 
 enum class AppState {
     kDisconnected,
@@ -49,4 +49,4 @@ struct StreamMetrics {
     std::string last_error;
 };
 
-} // namespace scrcpycam
+} // namespace ssrcam

@@ -11,7 +11,7 @@ extern "C" {
 
 #include "vcam/vcam_sink.h"
 
-namespace scrcpycam {
+namespace ssrcam {
 
 class VideoDecoder {
 public:
@@ -59,4 +59,4 @@ private:
     int nv12_w_ = 0, nv12_h_ = 0;
 };
 
-} // namespace scrcpycam
+} // namespace ssrcam

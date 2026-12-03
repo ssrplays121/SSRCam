@@ -1,6 +1,6 @@
 #include "audio_decoder.h"
 
-namespace scrcpycam {
+namespace ssrcam {
 
 AudioDecoder::~AudioDecoder() { Shutdown(); }
 
@@ -28,5 +28,5 @@ void AudioDecoder::Shutdown() {
     if (dec_) { opus_decoder_destroy(dec_); dec_ = nullptr; }
 }
 
-} // namespace scrcpycam
+} // namespace ssrcam
 

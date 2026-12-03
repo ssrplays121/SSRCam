@@ -4,11 +4,28 @@
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
 #include <cstdio>
+#include <cstring>
 
 #include "app/app_controller.h"
 #include "ui/ui.h"
 
-int main() {
+#ifndef SSRCAM_VERSION
+#define SSRCAM_VERSION "0.1.0"
+#endif
+
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0) {
+            std::printf("SSRCam %s\n", SSRCAM_VERSION);
+            return 0;
+        }
+        if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
+            std::printf("SSRCam %s - Ultra-Low Latency Virtual Camera & Microphone\n"
+                        "Usage: SSRCam [--version|-v] [--help|-h]\n",
+                        SSRCAM_VERSION);
+            return 0;
+        }
+    }
     if (!glfwInit()) {
         std::fprintf(stderr, "glfwInit failed\n");
         return 1;
@@ -17,7 +34,7 @@ int main() {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
 
-    GLFWwindow* window = glfwCreateWindow(900, 620, "ScrcpyCam", nullptr, nullptr);
+    GLFWwindow* window = glfwCreateWindow(900, 620, "SSRCam", nullptr, nullptr);
     if (!window) {
         std::fprintf(stderr, "glfwCreateWindow failed\n");
         glfwTerminate();
@@ -39,7 +56,7 @@ int main() {
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init(glsl_version);
 
-    scrcpycam::AppController controller;
+    ssrcam::AppController controller;
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
@@ -48,7 +65,7 @@ int main() {
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
 
-        scrcpycam::DrawControlPanel(controller);
+        ssrcam::DrawControlPanel(controller);
 
         ImGui::Render();
         int w, h;

@@ -15,7 +15,7 @@
 #include "vcam/vcam_sink.h"
 #include "video/video_decoder.h"
 
-namespace scrcpycam {
+namespace ssrcam {
 
 class AppController {
 public:
@@ -101,4 +101,4 @@ private:
     std::atomic<bool> using_hw_accel_{false};
 };
 
-} // namespace scrcpycam
+} // namespace ssrcam

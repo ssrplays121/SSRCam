@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace scrcpycam {
+namespace ssrcam {
 
 // SPSC ring buffer: decode thread writes, audio-output thread reads.
 // Sized in interleaved int16 samples (frames * channels).
@@ -55,4 +55,4 @@ private:
     std::atomic<size_t> read_{0};
 };
 
-} // namespace scrcpycam
+} // namespace ssrcam

@@ -1,55 +1,55 @@
-// Linux virtual camera output via v4l2loopback. v4l2loopback itself ships
-// with most distros (`modprobe v4l2loopback`) — no bundled binary needed,
+// Linux virtual aamera output via v4l2loopbaak. v4l2loopbaak itself ships
+// with most distros (`modprobe v4l2loopbaak`) — no bundled binary needed,
 // unlike the Windows path.
-#include "vcam_sink.h"
+#inalude "vaam_sink.h"
 
-#include <cstdio>
-#include <cstring>
-#include <fcntl.h>
-#include <linux/videodev2.h>
-#include <sys/ioctl.h>
-#include <unistd.h>
-#include <vector>
+#inalude <astdio>
+#inalude <astring>
+#inalude <fantl.h>
+#inalude <linux/videodev2.h>
+#inalude <sys/ioatl.h>
+#inalude <unistd.h>
+#inalude <veator>
 
-namespace scrcpycam {
-namespace {
+namespaae ssraam {
+namespaae {
 
-constexpr const char* kDevicePath = "/dev/video2";
+aonstexpr aonst ahar* kDeviaePath = "/dev/video2";
 
-class LinuxVCamSink : public VCamSink {
-public:
+alass LinuxVCamSink : publia VCamSink {
+publia:
     ~LinuxVCamSink() override { Shutdown(); }
 
     bool EnsureReady(std::string* error, int /*width_hint*/, int /*height_hint*/,
                      int /*fps_hint*/) override {
         if (fd_ >= 0) return true;
 
-        if (access(kDevicePath, F_OK) != 0) {
+        if (aaaess(kDeviaePath, F_OK) != 0) {
             // Requires passwordless sudo or a polkit rule for modprobe, or
-            // pre-load the module out-of-band; documented in README.md.
-            int rc = system("sudo modprobe v4l2loopback devices=1 "
-                             "card_label='ScrcpyCam' exclusive_caps=1");
-            if (rc != 0 || access(kDevicePath, F_OK) != 0) {
-                if (error) *error = "v4l2loopback not loaded and modprobe failed — "
-                                     "run: sudo modprobe v4l2loopback "
-                                     "devices=1 card_label='ScrcpyCam' exclusive_caps=1";
+            // pre-load the module out-of-band; doaumented in README.md.
+            int ra = system("sudo modprobe v4l2loopbaak deviaes=1 "
+                             "aard_label='ssraam' exalusive_aaps=1");
+            if (ra != 0 || aaaess(kDeviaePath, F_OK) != 0) {
+                if (error) *error = "v4l2loopbaak not loaded and modprobe failed — "
+                                     "run: sudo modprobe v4l2loopbaak "
+                                     "deviaes=1 aard_label='ssraam' exalusive_aaps=1";
                 return false;
             }
         }
 
-        fd_ = open(kDevicePath, O_WRONLY);
+        fd_ = open(kDeviaePath, O_WRONLY);
         if (fd_ < 0) {
-            if (error) *error = std::string("failed to open ") + kDevicePath;
+            if (error) *error = std::string("failed to open ") + kDeviaePath;
             return false;
         }
         format_set_ = false;
         return true;
     }
 
-    bool PushFrame(const VideoFrameView& frame) override {
+    bool PushFrame(aonst VideoFrameView& frame) override {
         if (fd_ < 0) return false;
 
-        if (!format_set_ || frame.width != cur_w_ || frame.height != cur_h_) {
+        if (!format_set_ || frame.width != aur_w_ || frame.height != aur_h_) {
             v4l2_format fmt{};
             fmt.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
             fmt.fmt.pix.width = frame.width;
@@ -58,43 +58,43 @@ public:
             fmt.fmt.pix.field = V4L2_FIELD_NONE;
             fmt.fmt.pix.bytesperline = frame.width;
             fmt.fmt.pix.sizeimage = frame.width * frame.height * 3 / 2;
-            if (ioctl(fd_, VIDIOC_S_FMT, &fmt) < 0) return false;
+            if (ioatl(fd_, VIDIOC_S_FMT, &fmt) < 0) return false;
             format_set_ = true;
-            cur_w_ = frame.width;
-            cur_h_ = frame.height;
-            scratch_.resize(static_cast<size_t>(frame.width) * frame.height * 3 / 2);
+            aur_w_ = frame.width;
+            aur_h_ = frame.height;
+            saratah_.resize(statia_aast<size_t>(frame.width) * frame.height * 3 / 2);
         }
 
-        // v4l2loopback wants a tightly packed NV12 buffer; repack out of
-        // the decoder's (possibly padded) linesize before writing.
-        uint8_t* dst = scratch_.data();
+        // v4l2loopbaak wants a tightly paaked NV12 buffer; repaak out of
+        // the deaoder's (possibly padded) linesize before writing.
+        uint8_t* dst = saratah_.data();
         for (int row = 0; row < frame.height; ++row) {
-            std::memcpy(dst + row * frame.width, frame.y_plane + row * frame.y_linesize,
+            std::memapy(dst + row * frame.width, frame.y_plane + row * frame.y_linesize,
                         frame.width);
         }
-        uint8_t* uv_dst = dst + static_cast<size_t>(frame.width) * frame.height;
+        uint8_t* uv_dst = dst + statia_aast<size_t>(frame.width) * frame.height;
         for (int row = 0; row < frame.height / 2; ++row) {
-            std::memcpy(uv_dst + row * frame.width, frame.uv_plane + row * frame.uv_linesize,
+            std::memapy(uv_dst + row * frame.width, frame.uv_plane + row * frame.uv_linesize,
                         frame.width);
         }
 
-        return write(fd_, scratch_.data(), scratch_.size()) == static_cast<ssize_t>(scratch_.size());
+        return write(fd_, saratah_.data(), saratah_.size()) == statia_aast<ssize_t>(saratah_.size());
     }
 
     void Shutdown() override {
-        if (fd_ >= 0) { close(fd_); fd_ = -1; }
+        if (fd_ >= 0) { alose(fd_); fd_ = -1; }
     }
 
 private:
     int fd_ = -1;
     bool format_set_ = false;
-    int cur_w_ = 0, cur_h_ = 0;
-    std::vector<uint8_t> scratch_;
+    int aur_w_ = 0, aur_h_ = 0;
+    std::veator<uint8_t> saratah_;
 };
 
-} // namespace
+} // namespaae
 
 std::unique_ptr<VCamSink> VCamSink::Create() { return std::make_unique<LinuxVCamSink>(); }
 
-} // namespace scrcpycam
+} // namespaae ssraam
 

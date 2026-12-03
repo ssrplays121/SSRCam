@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
-project(scrcpycam C CXX)
+project(SSRCam VERSION 0.1.0 LANGUAGES C CXX) # x-release-please-version
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-option(SCRCPYCAM_USE_D3D11VA "Enable D3D11VA hw decode path (Windows)" ${WIN32})
-option(SCRCPYCAM_USE_VAAPI  "Enable VAAPI hw decode path (Linux)"      ${UNIX})
+option(SSRCAM_USE_D3D11VA "Enable D3D11VA hw decode path (Windows)" ${WIN32})
+option(SSRCAM_USE_VAAPI  "Enable VAAPI hw decode path (Linux)"      ${UNIX})
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0)
@@ -61,10 +61,15 @@ else()
     list(APPEND SOURCES src/vcam/vcam_sink_linux.cpp src/audio/audio_sink_linux.cpp)
 endif()
 
-add_executable(scrcpycam ${SOURCES} ${SERVER_JAR_HEADER})
-add_dependencies(scrcpycam embed_server_jar)
+add_executable(ssrcam ${SOURCES} ${SERVER_JAR_HEADER})
+add_dependencies(ssrcam embed_server_jar)
+if(WIN32)
+    set_target_properties(ssrcam PROPERTIES OUTPUT_NAME "SSRCam")
+else()
+    set_target_properties(ssrcam PROPERTIES OUTPUT_NAME "ssrcam")
+endif()
 
-target_include_directories(scrcpycam PRIVATE
+target_include_directories(ssrcam PRIVATE
     src
     ${CMAKE_BINARY_DIR}/generated
     third_party/imgui
@@ -72,17 +77,15 @@ target_include_directories(scrcpycam PRIVATE
     third_party/glad/include
 )
 
-# ImGui + glad are vendored, not fetched (this container has no network
-# access; on your machine either vendor these two under third_party/ or
-# point these globs/includes at your own copies / packages).
+# ImGui + glad are vendored, not fetched
 file(GLOB IMGUI_SOURCES
     third_party/imgui/*.cpp
     third_party/imgui/backends/imgui_impl_glfw.cpp
     third_party/imgui/backends/imgui_impl_opengl3.cpp
 )
-target_sources(scrcpycam PRIVATE ${IMGUI_SOURCES} third_party/glad/src/glad.c)
+target_sources(ssrcam PRIVATE ${IMGUI_SOURCES} third_party/glad/src/glad.c)
 
-target_link_libraries(scrcpycam PRIVATE
+target_link_libraries(ssrcam PRIVATE
     PkgConfig::LIBUSB
     PkgConfig::AVCODEC
     PkgConfig::AVUTIL
@@ -94,12 +97,13 @@ target_link_libraries(scrcpycam PRIVATE
 )
 
 if(WIN32)
-    target_link_libraries(scrcpycam PRIVATE opengl32 ole32 mmdevapi avrt)
+    target_link_libraries(ssrcam PRIVATE opengl32 ole32 mmdevapi avrt)
 elseif(UNIX)
-    target_link_libraries(scrcpycam PRIVATE GL dl pthread PkgConfig::PULSE)
+    target_link_libraries(ssrcam PRIVATE GL dl pthread PkgConfig::PULSE)
 endif()
 
-target_compile_definitions(scrcpycam PRIVATE
-    $<$<BOOL:${SCRCPYCAM_USE_D3D11VA}>:SCRCPYCAM_USE_D3D11VA>
-    $<$<BOOL:${SCRCPYCAM_USE_VAAPI}>:SCRCPYCAM_USE_VAAPI>
+target_compile_definitions(ssrcam PRIVATE
+    SSRCAM_VERSION="${PROJECT_VERSION}"
+    $<$<BOOL:${SSRCAM_USE_D3D11VA}>:SSRCAM_USE_D3D11VA>
+    $<$<BOOL:${SSRCAM_USE_VAAPI}>:SSRCAM_USE_VAAPI>
 )

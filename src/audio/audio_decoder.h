@@ -6,7 +6,7 @@
 
 #include "audio/ring_buffer.h"
 
-namespace scrcpycam {
+namespace ssrcam {
 
 constexpr int kAudioSampleRate = 48000;
 constexpr int kAudioChannels = 2;
@@ -25,5 +25,5 @@ private:
     std::vector<int16_t> scratch_;
 };
 
-} // namespace scrcpycam
+} // namespace ssrcam
 
