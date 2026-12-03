@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+
+jobs:
+  lint:
+    name: Lint & Static Analysis
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install lint tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-format cppcheck
+
+      - name: Run C++ format and static analysis
+        run: bash scripts/lint.sh
+
+      - name: Lint GitHub Actions workflows
+        uses: rhysd/actionlint@v1.7.7
+
+      - name: Lint Markdown
+        uses: DavidAnson/markdownlint-cli2-action@v19
+
+      - name: Validate Conventional Commits on PRs
+        if: github.event_name == 'pull_request'
+        uses: wagoid/commitlint-github-action@v6
+
+  build-and-test:
+    name: Build & Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: ${{ matrix.os == 'windows-latest' && 'msys2 {0}' || 'bash' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSYS2 (Windows)
+        if: matrix.os == 'windows-latest'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-libusb
+            mingw-w64-x86_64-ffmpeg
+            mingw-w64-x86_64-opus
+            mingw-w64-x86_64-glfw
+            mingw-w64-x86_64-openssl
+
+      - name: Install dependencies (Ubuntu)
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config \
+            libusb-1.0-0-dev libavcodec-dev libavutil-dev libavformat-dev \
+            libswscale-dev libopus-dev libglfw3-dev libssl-dev libpulse-dev libgl-dev
+
+      - name: Download & verify scrcpy-server-v4.1
+        shell: pwsh
+        run: |
+          $config = Get-Content -Path .\config\upstreams.json -Raw | ConvertFrom-Json
+          $srv = $config.components | Where-Object { $_.name -eq "scrcpy-server" }
+          New-Item -ItemType Directory -Path resources -Force | Out-Null
+          Invoke-WebRequest -Uri $srv.url -OutFile resources/scrcpy-server.jar -UseBasicParsing
+          $actual = (Get-FileHash -Path resources/scrcpy-server.jar -Algorithm SHA256).Hash.ToUpperInvariant()
+          if ($actual -ne $srv.sha256.ToUpperInvariant()) {
+              throw "scrcpy-server.jar SHA-256 mismatch: $actual"
+          }
+
+      - name: Configure, Build & Test
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSSRCAM_WARNINGS_AS_ERRORS=ON \
+            -DSSRCAM_BUILD_TESTS=ON
+          cmake --build build -j
+          ctest --test-dir build --output-on-failure -V
+
+      - name: CLI smoke check
+        run: |
+          if [ -f build/SSRCam.exe ]; then
+            ./build/SSRCam.exe --version
+          else
+            ./build/ssrcam --version
+          fi

@@ -1,0 +1,46 @@
+name: Upstream URL Check
+
+on:
+  schedule:
+    # Run every Tuesday at 08:00 UTC
+    - cron: '0 8 * * 2'
+  workflow_dispatch:
+
+jobs:
+  check-urls:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate all pinned upstream URLs
+        shell: pwsh
+        run: |
+          $config = Get-Content -Path .\config\upstreams.json -Raw | ConvertFrom-Json
+          $urls = @($config.components | ForEach-Object { $_.url } | Select-Object -Unique)
+          Write-Host "Verifying $($urls.Count) pinned upstream URLs..." -ForegroundColor Cyan
+
+          $failed = @()
+          foreach ($u in $urls) {
+              try {
+                  $resp = Invoke-WebRequest -Uri $u -Method Head -TimeoutSec 15 -ErrorAction Stop
+                  Write-Host "  [OK $($resp.StatusCode)] $u" -ForegroundColor Green
+              } catch {
+                  try {
+                      $resp = Invoke-WebRequest -Uri $u -Headers @{ Range = "bytes=0-1023" } -TimeoutSec 15 -ErrorAction Stop
+                      Write-Host "  [OK $($resp.StatusCode) (GET fallback)] $u" -ForegroundColor Green
+                  } catch {
+                      Write-Host "  [FAILED] $u ($($_.Exception.Message))" -ForegroundColor Red
+                      $failed += $u
+                  }
+              }
+          }
+
+          if ($failed.Count -gt 0) {
+              Write-Error "The following $($failed.Count) URL(s) failed reachability check:`n$($failed -join "`n")"
+              exit 1
+          }
+          Write-Host "`nAll $($urls.Count) upstream URLs are reachable." -ForegroundColor Green

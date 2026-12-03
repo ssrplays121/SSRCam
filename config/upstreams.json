@@ -1,0 +1,92 @@
+{
+  "components": [
+    {
+      "name": "scrcpy-server",
+      "repo": "Genymobile/scrcpy",
+      "pinned_version": "v4.1",
+      "url": "https://github.com/Genymobile/scrcpy/releases/download/v4.1/scrcpy-server-v4.1",
+      "sha256": "DEACB991ED2509715160FFDC7907E47B4160EB30D1566217E9047FD5B8850CAE",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "Virtual-Audio-Driver",
+      "repo": "VirtualDrivers/Virtual-Audio-Driver",
+      "pinned_version": "25.7.14",
+      "url": "https://github.com/VirtualDrivers/Virtual-Audio-Driver/releases/latest",
+      "sha256": "",
+      "license": "MIT"
+    },
+    {
+      "name": "Dear ImGui",
+      "repo": "ocornut/imgui",
+      "pinned_version": "v1.91.8",
+      "url": "https://github.com/ocornut/imgui/releases/latest",
+      "sha256": "",
+      "license": "MIT"
+    },
+    {
+      "name": "glad",
+      "repo": "Dav1dde/glad",
+      "pinned_version": "v2.0.8",
+      "url": "https://github.com/Dav1dde/glad/releases/latest",
+      "sha256": "",
+      "license": "MIT"
+    },
+    {
+      "name": "doctest",
+      "repo": "doctest/doctest",
+      "pinned_version": "v2.4.11",
+      "url": "https://raw.githubusercontent.com/doctest/doctest/v2.4.11/doctest/doctest.h",
+      "sha256": "",
+      "license": "MIT"
+    },
+    {
+      "name": "libusb",
+      "repo": "libusb/libusb",
+      "pinned_version": "v1.0.27",
+      "url": "https://github.com/libusb/libusb/releases/latest",
+      "sha256": "",
+      "license": "LGPL-2.1"
+    },
+    {
+      "name": "FFmpeg",
+      "repo": "FFmpeg/FFmpeg",
+      "pinned_version": "n7.1",
+      "url": "https://github.com/FFmpeg/FFmpeg/tags",
+      "sha256": "",
+      "license": "LGPL-2.1+"
+    },
+    {
+      "name": "opus",
+      "repo": "xiph/opus",
+      "pinned_version": "v1.5.2",
+      "url": "https://github.com/xiph/opus/releases/latest",
+      "sha256": "",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "glfw",
+      "repo": "glfw/glfw",
+      "pinned_version": "3.4",
+      "url": "https://github.com/glfw/glfw/releases/latest",
+      "sha256": "",
+      "license": "Zlib"
+    },
+    {
+      "name": "openssl",
+      "repo": "openssl/openssl",
+      "pinned_version": "openssl-3.4.0",
+      "url": "https://github.com/openssl/openssl/releases/latest",
+      "sha256": "",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "v4l2loopback",
+      "repo": "umlaeute/v4l2loopback",
+      "pinned_version": "v0.13.2",
+      "url": "https://github.com/umlaeute/v4l2loopback/releases/latest",
+      "sha256": "",
+      "license": "GPL-2.0"
+    }
+  ]
+}

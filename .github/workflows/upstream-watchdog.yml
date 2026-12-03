@@ -1,0 +1,86 @@
+name: Upstream Version Watchdog
+
+on:
+  schedule:
+    # Run every Thursday at 08:00 UTC
+    - cron: '0 8 * * 4'
+  workflow_dispatch:
+
+jobs:
+  scan-upstream:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Scan upstream releases & check SHA-256 drift
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $config = Get-Content -Path .\config\upstreams.json -Raw | ConvertFrom-Json
+          $headers = @{ "User-Agent" = "SSRCam-Watchdog" }
+          if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $($env:GH_TOKEN)" }
+
+          $updatesFound = $false
+          $diffRows = @()
+
+          foreach ($comp in $config.components) {
+              $latest = $null
+              try {
+                  $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$($comp.repo)/releases/latest" -Headers $headers -TimeoutSec 15
+                  $latest = [string]$rel.tag_name
+              } catch {
+                  try {
+                      $tags = Invoke-RestMethod -Uri "https://api.github.com/repos/$($comp.repo)/tags?per_page=1" -Headers $headers -TimeoutSec 15
+                      if ($tags.Count -gt 0) { $latest = [string]$tags[0].name }
+                  } catch {
+                      $updatesFound = $true
+                      $diffRows += "| $($comp.name) | $($comp.pinned_version) | Error | **API Unreachable** |"
+                      continue
+                  }
+              }
+
+              if ($latest -and $latest -ne $comp.pinned_version) {
+                  $updatesFound = $true
+                  $diffRows += "| $($comp.name) | Pinned: $($comp.pinned_version) | Upstream: $latest | **Update Available** |"
+              } else {
+                  $diffRows += "| $($comp.name) | $($comp.pinned_version) | $latest | Up to date |"
+              }
+
+              if (-not [string]::IsNullOrWhiteSpace($comp.sha256)) {
+                  $tmp = [System.IO.Path]::GetTempFileName()
+                  try {
+                      Invoke-WebRequest -Uri $comp.url -OutFile $tmp -UseBasicParsing -TimeoutSec 30
+                      $actual = (Get-FileHash -Path $tmp -Algorithm SHA256).Hash.ToUpperInvariant()
+                      if ($actual -ne $comp.sha256.ToUpperInvariant()) {
+                          $updatesFound = $true
+                          $diffRows += "| $($comp.name) SHA-256 | $($comp.sha256.Substring(0,12))... | $($actual.Substring(0,12))... | **Hash Drift** |"
+                      }
+                  } catch {
+                      $updatesFound = $true
+                      $diffRows += "| $($comp.name) SHA-256 | $($comp.url) | Error | **Fetch Failure** |"
+                  } finally {
+                      Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue
+                  }
+              }
+          }
+
+          $summary = @(
+              "# Upstream Version Watchdog",
+              "",
+              "| Component | Pinned | Upstream | Status |",
+              "| :--- | :--- | :--- | :--- |"
+          ) + $diffRows
+          if ($env:GITHUB_STEP_SUMMARY) {
+              ($summary -join "`n") | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          }
+
+          if ($updatesFound) {
+              Write-Host "::error::Upstream updates or hash drift detected. Review step summary for details."
+              exit 1
+          }
+          Write-Host "All upstream dependencies match pinned versions and checksums." -ForegroundColor Green
