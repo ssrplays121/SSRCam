@@ -31,6 +31,8 @@ namespace ssrcam {
 namespace {
 
 constexpr const wchar_t* kEndpointHints[] = {
+    L"SSRCam",
+    L"Virtual Audio Driver",
     L"Virtual Audio Cable",
     L"CABLE Input",
     L"VB-Audio",
@@ -263,7 +265,7 @@ private:
         }
 
         if (chosen_id.empty()) {
-            init_error = "no virtual audio cable endpoint found (install VB-Cable)";
+            init_error = "no virtual microphone driver found — click 'Install Audio Driver' or run scripts/install_audio_driver.ps1";
             cleanup();
             init_promise.set_value(false);
             return;

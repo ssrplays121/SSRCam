@@ -4,6 +4,10 @@
 #include <iterator>
 #include <string>
 #include <vector>
+#if defined(_WIN32)
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 namespace ssrcam {
 
@@ -120,8 +124,26 @@ void DrawControlPanel(AppController& controller) {
     ImGui::SeparatorText("Audio Configuration");
     ImGui::Checkbox("Enable Device Microphone", &settings.enable_audio);
     ImGui::Text("Sample Rate: 48000 Hz | Channels: 2 (Stereo) | Output: %s",
-                metrics.audio_endpoint.empty() ? "(auto-detect virtual audio endpoint)"
+                metrics.audio_endpoint.empty() ? "SSRCam Microphone (auto-detect)"
                                                : metrics.audio_endpoint.c_str());
+#if defined(_WIN32)
+    static bool has_virtual_audio = []() {
+        for (const auto& ep : AudioSink::EnumerateOutputEndpoints()) {
+            if (ep.is_virtual) return true;
+        }
+        return false;
+    }();
+    if (!has_virtual_audio && settings.enable_audio) {
+        ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.35f, 1.0f),
+                           "No virtual microphone driver detected.");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Install Audio Driver (UAC)")) {
+            ShellExecuteW(nullptr, L"open", L"powershell.exe",
+                          L"-ExecutionPolicy Bypass -File scripts\\install_audio_driver.ps1",
+                          nullptr, SW_SHOWNORMAL);
+        }
+    }
+#endif
 
     ImGui::SeparatorText("Real-Time Metrics & Status");
     ImGui::Text("State: %s | FPS: %.1f | Decode Latency: %.1fms | Total: %.1fms",
