@@ -2,13 +2,7 @@
 
 **SSRCam** turns your **Android 12+** phone's camera and microphone into a low-latency virtual webcam (**`SSRCam Camera`**) and virtual microphone (**`SSRCam Microphone`**) over USB—with no companion app installed on the phone.
 
-**SSRCam** turns your Android phone's camera and microphone into a low-latency virtual webcam (**`SSRCam Camera`**) and virtual microphone (**`SSRCam Microphone`**) over USB.
-
----
-
-## How It Works
-
-You do **not** need to install any app on your phone. When you start a stream, SSRCam connects directly to your phone over USB, temporarily pushes and runs `scrcpy-server` on the device to capture camera video (H.264) and microphone audio (Opus), decodes both streams on your PC (using GPU hardware decoding when available), and outputs them as **`SSRCam Camera`** and **`SSRCam Microphone`** for your desktop apps.
+Licensed under **GNU GPLv3** (`GPL-3.0-or-later`).
 
 ---
 
