@@ -182,15 +182,16 @@ void ConvertNv12ToYuy2(const uint8_t* nv12, int w, int h, uint8_t* yuy2) {
 
 uint8_t ClampU8(int v) { return static_cast<uint8_t>(std::clamp(v, 0, 255)); }
 
-void ConvertNv12ToRgb24(const uint8_t* nv12, int w, int h, uint8_t* rgb24) {
+void ConvertNv12ToRgb24(const uint8_t* nv12, int w, int h, uint8_t* rgb24, bool top_down) {
     const uint8_t* y_plane = nv12;
     const uint8_t* uv_plane = nv12 + static_cast<size_t>(w) * h;
+    const uint32_t stride = Rgb24Stride(w);
     for (int row = 0; row < h; ++row) {
-        // DirectShow RGB24 is bottom-up when biHeight > 0.
-        const int src_row = h - 1 - row;
+        // DirectShow RGB24 is bottom-up when biHeight > 0 and top-down when < 0.
+        const int src_row = top_down ? row : (h - 1 - row);
         const uint8_t* y_row = y_plane + static_cast<size_t>(src_row) * w;
         const uint8_t* uv_row = uv_plane + static_cast<size_t>(src_row / 2) * w;
-        uint8_t* dst = rgb24 + static_cast<size_t>(row) * w * 3;
+        uint8_t* dst = rgb24 + static_cast<size_t>(row) * stride;
         for (int col = 0; col < w; ++col) {
             int y = y_row[col] - 16;
             int u = uv_row[(col & ~1)] - 128;
@@ -200,6 +201,9 @@ void ConvertNv12ToRgb24(const uint8_t* nv12, int w, int h, uint8_t* rgb24) {
             dst[1] = ClampU8((c - 100 * u - 208 * v + 128) >> 8); // G
             dst[2] = ClampU8((c + 409 * v + 128) >> 8);           // R
             dst += 3;
+        }
+        for (uint32_t pad = static_cast<uint32_t>(w) * 3u; pad < stride; ++pad) {
+            rgb24[static_cast<size_t>(row) * stride + pad] = 0;
         }
     }
 }
@@ -247,17 +251,32 @@ HRESULT STDMETHODCALLTYPE SSRCamFilter::GetClassID(CLSID* pClassID) {
 }
 
 HRESULT STDMETHODCALLTYPE SSRCamFilter::Stop() {
-    std::lock_guard<std::mutex> lk(mu_);
-    if (state_ != State_Stopped) {
+    bool need_stop = false;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (state_ != State_Stopped) {
+            state_ = State_Stopped;
+            need_stop = true;
+        }
+    }
+    if (need_stop) {
         pin_->StopStreaming();
-        state_ = State_Stopped;
     }
     return S_OK;
 }
 
 HRESULT STDMETHODCALLTYPE SSRCamFilter::Pause() {
-    std::lock_guard<std::mutex> lk(mu_);
-    state_ = State_Paused;
+    bool need_stop = false;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (state_ == State_Running) {
+            need_stop = true;
+        }
+        state_ = State_Paused;
+    }
+    if (need_stop) {
+        pin_->StopStreaming();
+    }
     return S_OK;
 }
 
@@ -395,7 +414,7 @@ HRESULT SSRCamOutputPin::FillMediaType(AM_MEDIA_TYPE* pmt, const GUID& subtype, 
     } else if (subtype == MEDIASUBTYPE_RGB24) {
         bpp = 24;
         compression = BI_RGB;
-        sample_size = static_cast<DWORD>(width * height * 3);
+        sample_size = Rgb24Stride(width) * static_cast<DWORD>(height);
     }
 
     vih->AvgTimePerFrame = avg_time_per_frame;
@@ -423,12 +442,14 @@ HRESULT STDMETHODCALLTYPE SSRCamOutputPin::Connect(IPin* pReceivePin, const AM_M
     if (connected_pin_) return VFW_E_ALREADY_CONNECTED;
 
     AM_MEDIA_TYPE candidate{};
+    HRESULT copy_hr = S_OK;
     if (pmt) {
         if (QueryAccept(pmt) != S_OK) return VFW_E_TYPE_NOT_ACCEPTED;
-        CopyMediaType(&candidate, pmt);
+        copy_hr = CopyMediaType(&candidate, pmt);
     } else {
-        CopyMediaType(&candidate, &media_type_);
+        copy_hr = CopyMediaType(&candidate, &media_type_);
     }
+    if (FAILED(copy_hr)) return copy_hr;
 
     HRESULT hr = pReceivePin->ReceiveConnection(this, &candidate);
     if (FAILED(hr)) {
@@ -441,7 +462,7 @@ HRESULT STDMETHODCALLTYPE SSRCamOutputPin::Connect(IPin* pReceivePin, const AM_M
     if (FAILED(hr) || !mem_pin) {
         pReceivePin->Disconnect();
         FreeMediaTypeFields(candidate);
-        return E_NOINTERFACE;
+        return FAILED(hr) ? hr : E_NOINTERFACE;
     }
 
     IMemAllocator* alloc = nullptr;
@@ -477,6 +498,7 @@ HRESULT STDMETHODCALLTYPE SSRCamOutputPin::Connect(IPin* pReceivePin, const AM_M
         const auto* vih = reinterpret_cast<const VIDEOINFOHEADER*>(candidate.pbFormat);
         width_ = vih->bmiHeader.biWidth;
         height_ = std::abs(vih->bmiHeader.biHeight);
+        rgb_top_down_ = (vih->bmiHeader.biHeight < 0);
         if (vih->AvgTimePerFrame > 0) frame_interval_ = vih->AvgTimePerFrame;
     }
     subtype_ = candidate.subtype;
@@ -494,6 +516,8 @@ HRESULT STDMETHODCALLTYPE SSRCamOutputPin::ReceiveConnection(IPin* /*pConnector*
 }
 
 HRESULT STDMETHODCALLTYPE SSRCamOutputPin::Disconnect() {
+    StopStreaming();
+    std::lock_guard<std::mutex> lk(filter_->mutex());
     if (!connected_pin_) return S_FALSE;
     if (allocator_) {
         allocator_->Decommit();
@@ -563,8 +587,7 @@ HRESULT STDMETHODCALLTYPE SSRCamOutputPin::QueryAccept(const AM_MEDIA_TYPE* pmt)
     const auto* vih = reinterpret_cast<const VIDEOINFOHEADER*>(pmt->pbFormat);
     int w = vih->bmiHeader.biWidth;
     int h = std::abs(vih->bmiHeader.biHeight);
-    if (w <= 0 || h <= 0 || w > static_cast<int>(kMaxSupportedWidth) ||
-        h > static_cast<int>(kMaxSupportedHeight)) {
+    if (!AreValidEvenDimensions(w, h)) {
         return S_FALSE;
     }
     return S_OK;
@@ -592,11 +615,17 @@ HRESULT STDMETHODCALLTYPE SSRCamOutputPin::NewSegment(REFERENCE_TIME, REFERENCE_
 HRESULT STDMETHODCALLTYPE SSRCamOutputPin::SetFormat(AM_MEDIA_TYPE* pmt) {
     if (!pmt) return E_POINTER;
     if (QueryAccept(pmt) != S_OK) return VFW_E_INVALIDMEDIATYPE;
+    std::lock_guard<std::mutex> lk(filter_->mutex());
+    if (streaming_.load()) return VFW_E_NOT_STOPPED;
+    AM_MEDIA_TYPE next{};
+    HRESULT hr = CopyMediaType(&next, pmt);
+    if (FAILED(hr)) return hr;
     FreeMediaTypeFields(media_type_);
-    CopyMediaType(&media_type_, pmt);
+    media_type_ = next;
     const auto* vih = reinterpret_cast<const VIDEOINFOHEADER*>(pmt->pbFormat);
     width_ = vih->bmiHeader.biWidth;
     height_ = std::abs(vih->bmiHeader.biHeight);
+    rgb_top_down_ = (vih->bmiHeader.biHeight < 0);
     if (vih->AvgTimePerFrame > 0) frame_interval_ = vih->AvgTimePerFrame;
     subtype_ = pmt->subtype;
     return S_OK;
@@ -650,8 +679,10 @@ HRESULT STDMETHODCALLTYPE SSRCamOutputPin::GetStreamCaps(int iIndex, AM_MEDIA_TY
     caps->OutputGranularityY = 1;
     caps->MinFrameInterval = 166666;  // 60 fps
     caps->MaxFrameInterval = 1000000; // 10 fps
-    caps->MinBitsPerSecond = w * h * 12 * 10;
-    caps->MaxBitsPerSecond = w * h * 24 * 60;
+    caps->MinBitsPerSecond =
+        ClampBitsPerSecond(static_cast<uint64_t>(w) * static_cast<uint64_t>(h) * 12ULL * 10ULL);
+    caps->MaxBitsPerSecond =
+        ClampBitsPerSecond(static_cast<uint64_t>(w) * static_cast<uint64_t>(h) * 24ULL * 60ULL);
     return S_OK;
 }
 
@@ -686,6 +717,8 @@ HRESULT STDMETHODCALLTYPE SSRCamOutputPin::QuerySupported(REFGUID guidPropSet, D
 // --- Streaming ---------------------------------------------------------------
 
 HRESULT SSRCamOutputPin::StartStreaming() {
+    if (streaming_.load()) return S_OK;
+    if (stream_thread_.joinable()) stream_thread_.join();
     if (!connected_pin_ || !allocator_ || !mem_input_pin_) return VFW_E_NOT_CONNECTED;
     HRESULT hr = allocator_->Commit();
     if (FAILED(hr)) return hr;
@@ -720,26 +753,43 @@ bool SSRCamOutputPin::TryReadSharedFrame(std::vector<uint8_t>& nv12_out, int& ou
             }
         }
     }
-    if (!shm_hdr_ || shm_hdr_->state != kQueueStateReady) return false;
+    if (!shm_hdr_) return false;
+    const uint32_t state = shm_hdr_->state;
+    MemoryBarrier();
+    if (state != kQueueStateReady) return false;
 
-    uint32_t w = shm_hdr_->cx;
-    uint32_t h = shm_hdr_->cy;
-    if (w == 0 || h == 0 || w > kMaxSupportedWidth || h > kMaxSupportedHeight) return false;
-
-    uint32_t idx = shm_hdr_->write_idx;
-    if (idx == 0) return false;
-    uint32_t slot = (idx - 1) % kSlotCount;
     const auto* base = reinterpret_cast<const uint8_t*>(shm_hdr_);
-    const auto* fhdr = reinterpret_cast<const VCamFrameHeader*>(base + shm_hdr_->offsets[slot]);
-    const uint8_t* payload = reinterpret_cast<const uint8_t*>(fhdr) + kFrameHeaderBytes;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const uint32_t idx1 = shm_hdr_->write_idx;
+        MemoryBarrier();
+        if (idx1 == 0) return false;
 
-    size_t nv12_bytes = static_cast<size_t>(w) * h * 3 / 2;
-    nv12_out.resize(nv12_bytes);
-    std::memcpy(nv12_out.data(), payload, nv12_bytes);
-    out_w = static_cast<int>(w);
-    out_h = static_cast<int>(h);
-    last_read_idx_ = idx;
-    return true;
+        const uint32_t slot = (idx1 - 1u) % kSlotCount;
+        const uint32_t offset = shm_hdr_->offsets[slot];
+        if (offset < sizeof(VCamQueueHeader) ||
+            offset > kTotalSharedMemBytes - kFrameHeaderBytes) {
+            return false;
+        }
+        const auto* fhdr = reinterpret_cast<const VCamFrameHeader*>(base + offset);
+        const uint32_t w = fhdr->width;
+        const uint32_t h = fhdr->height;
+        if (!ValidateSlotOffset(offset, w, h)) return false;
+
+        const uint8_t* payload = reinterpret_cast<const uint8_t*>(fhdr) + kFrameHeaderBytes;
+        const size_t nv12_bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 3 / 2;
+        nv12_out.resize(nv12_bytes);
+        std::memcpy(nv12_out.data(), payload, nv12_bytes);
+
+        MemoryBarrier();
+        const uint32_t idx2 = shm_hdr_->write_idx;
+        if (static_cast<uint32_t>(idx2 - idx1) < kSlotCount) {
+            out_w = static_cast<int>(w);
+            out_h = static_cast<int>(h);
+            last_read_idx_ = idx1;
+            return true;
+        }
+    }
+    return false;
 }
 
 void SSRCamOutputPin::StreamLoop() {
@@ -756,8 +806,17 @@ void SSRCamOutputPin::StreamLoop() {
         }
 
         BYTE* dst = nullptr;
-        sample->GetPointer(&dst);
+        if (FAILED(sample->GetPointer(&dst)) || !dst) {
+            sample->Release();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            continue;
+        }
         long dst_cap = sample->GetSize();
+        if (dst_cap <= 0) {
+            sample->Release();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            continue;
+        }
 
         int src_w = width_;
         int src_h = height_;
@@ -781,9 +840,11 @@ void SSRCamOutputPin::StreamLoop() {
                 ConvertNv12ToYuy2(nv12_buf.data(), width_, height_, dst);
             }
         } else if (subtype_ == MEDIASUBTYPE_RGB24) {
-            actual_len = std::min<long>(dst_cap, static_cast<long>(width_ * height_ * 3));
-            if (dst_cap >= width_ * height_ * 3) {
-                ConvertNv12ToRgb24(nv12_buf.data(), width_, height_, dst);
+            const long rgb_bytes =
+                static_cast<long>(Rgb24Stride(width_) * static_cast<uint32_t>(height_));
+            actual_len = std::min<long>(dst_cap, rgb_bytes);
+            if (dst_cap >= rgb_bytes) {
+                ConvertNv12ToRgb24(nv12_buf.data(), width_, height_, dst, rgb_top_down_);
             }
         }
 

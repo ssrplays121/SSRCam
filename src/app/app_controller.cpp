@@ -64,9 +64,42 @@ std::vector<adb::UsbDeviceInfo> AppController::RefreshDevices() {
     return devs;
 }
 
+void AppController::CancelActiveIo() {
+    std::shared_ptr<adb::AdbStream> video_stream;
+    std::shared_ptr<adb::AdbStream> audio_stream;
+    std::shared_ptr<adb::AdbStream> srv_stream;
+    {
+        std::lock_guard<std::mutex> lk(io_mu_);
+        if (video_socket_) video_stream = video_socket_->UnderlyingStream();
+        if (audio_socket_) audio_stream = audio_socket_->UnderlyingStream();
+        srv_stream = server_stream_;
+    }
+    if (video_stream) video_stream->Close();
+    if (audio_stream) audio_stream->Close();
+    if (srv_stream) srv_stream->Close();
+}
+
+void AppController::LaunchStreamingThreads() {
+    active_width_ = settings_.resolution.width;
+    active_height_ = settings_.resolution.height;
+    fps_ = 0.0;
+    decode_latency_ms_ = 0.0;
+    stream_error_teardown_ = false;
+    streaming_threads_running_ = true;
+    video_thread_ = std::thread(&AppController::VideoThreadLoop, this);
+    if (audio_socket_ && audio_sink_) {
+        audio_thread_ = std::thread(&AppController::AudioThreadLoop, this);
+    }
+    SetState(AppState::kStreaming);
+    if (vcam_ready_) {
+        SetStatus("Streaming to SSRCam Camera");
+    }
+}
+
 bool AppController::SelectDevice(const std::string& serial, std::string* error) {
     std::lock_guard<std::mutex> action_lk(action_mu_);
     cancel_action_ = true;
+    CancelActiveIo();
     transport_.Disconnect();
     JoinActionThread();
     cancel_action_ = false;
@@ -75,8 +108,7 @@ bool AppController::SelectDevice(const std::string& serial, std::string* error) 
 
 void AppController::BeginSelectDevice(const std::string& serial) {
     std::lock_guard<std::mutex> action_lk(action_mu_);
-    cancel_action_ = true;
-    transport_.Disconnect();
+    if (action_busy_.load()) return;
     JoinActionThread();
     cancel_action_ = false;
     action_busy_ = true;
@@ -191,13 +223,17 @@ bool AppController::LaunchServerAndOpenSockets(const StreamSettings& settings,
     }
 
     SetStatus("Starting scrcpy camera server on device...");
-    server_stream_ = transport_.OpenStream("shell:" + BuildServerCommand(settings, audio_active));
-    if (!server_stream_) {
+    auto srv_stream = transport_.OpenStream("shell:" + BuildServerCommand(settings, audio_active));
+    if (!srv_stream) {
         if (error) *error = "failed to start scrcpy-server on device";
         return false;
     }
+    {
+        std::lock_guard<std::mutex> lk(io_mu_);
+        server_stream_ = srv_stream;
+    }
 
-    server_log_thread_ = std::thread([this, stream = server_stream_]() {
+    server_log_thread_ = std::thread([this, stream = srv_stream]() {
         char buf[512];
         while (!stream->IsEof()) {
             bool eof = false;
@@ -215,15 +251,20 @@ bool AppController::LaunchServerAndOpenSockets(const StreamSettings& settings,
         }
     });
 
-    for (int attempt = 0; attempt < 35 && !video_socket_ && !cancel_action_; ++attempt) {
-        video_socket_ = DeviceSocket::Open(transport_);
-        if (!video_socket_) {
-            if (!server_stream_->IsOpen()) {
+    std::unique_ptr<DeviceSocket> v_sock;
+    for (int attempt = 0; attempt < 35 && !v_sock && !cancel_action_; ++attempt) {
+        v_sock = DeviceSocket::Open(transport_);
+        if (!v_sock) {
+            if (!srv_stream->IsOpen()) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 break;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(150));
         }
+    }
+    if (v_sock) {
+        std::lock_guard<std::mutex> lk(io_mu_);
+        video_socket_ = std::move(v_sock);
     }
     if (cancel_action_) {
         if (error) *error = "startup cancelled";
@@ -244,11 +285,15 @@ bool AppController::LaunchServerAndOpenSockets(const StreamSettings& settings,
     }
 
     if (audio_active) {
-        for (int attempt = 0; attempt < 25 && !audio_socket_ && !cancel_action_; ++attempt) {
-            audio_socket_ = DeviceSocket::Open(transport_);
-            if (!audio_socket_) std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        std::unique_ptr<DeviceSocket> a_sock;
+        for (int attempt = 0; attempt < 25 && !a_sock && !cancel_action_; ++attempt) {
+            a_sock = DeviceSocket::Open(transport_);
+            if (!a_sock) std::this_thread::sleep_for(std::chrono::milliseconds(80));
         }
-        if (!audio_socket_) {
+        if (a_sock) {
+            std::lock_guard<std::mutex> lk(io_mu_);
+            audio_socket_ = std::move(a_sock);
+        } else {
             if (audio_sink_) {
                 audio_sink_->Stop();
                 audio_sink_.reset();
@@ -281,6 +326,7 @@ bool AppController::Start(const StreamSettings& settings, std::string* error) {
 
 void AppController::BeginStart(const StreamSettings& settings) {
     std::lock_guard<std::mutex> action_lk(action_mu_);
+    if (action_busy_.load()) return;
     JoinActionThread();
     cancel_action_ = false;
     action_busy_ = true;
@@ -313,19 +359,7 @@ bool AppController::StartInternal(const StreamSettings& settings, std::string* e
         return false;
     }
 
-    active_width_ = settings_.resolution.width;
-    active_height_ = settings_.resolution.height;
-    fps_ = 0.0;
-    decode_latency_ms_ = 0.0;
-    streaming_threads_running_ = true;
-    video_thread_ = std::thread(&AppController::VideoThreadLoop, this);
-    if (audio_socket_ && audio_sink_) {
-        audio_thread_ = std::thread(&AppController::AudioThreadLoop, this);
-    }
-    SetState(AppState::kStreaming);
-    if (vcam_ready_) {
-        SetStatus("Streaming to SSRCam Camera");
-    }
+    LaunchStreamingThreads();
     return true;
 }
 
@@ -338,6 +372,7 @@ bool AppController::ApplySettings(const StreamSettings& settings, std::string* e
 
 void AppController::BeginApplySettings(const StreamSettings& settings) {
     std::lock_guard<std::mutex> action_lk(action_mu_);
+    if (action_busy_.load()) return;
     JoinActionThread();
     cancel_action_ = false;
     action_busy_ = true;
@@ -363,35 +398,25 @@ bool AppController::ApplySettingsInternal(const StreamSettings& settings, std::s
         return false;
     }
 
-    active_width_ = settings_.resolution.width;
-    active_height_ = settings_.resolution.height;
-    fps_ = 0.0;
-    decode_latency_ms_ = 0.0;
-    streaming_threads_running_ = true;
-    video_thread_ = std::thread(&AppController::VideoThreadLoop, this);
-    if (audio_socket_ && audio_sink_) {
-        audio_thread_ = std::thread(&AppController::AudioThreadLoop, this);
-    }
-    SetState(AppState::kStreaming);
-    if (vcam_ready_) {
-        SetStatus("Streaming to SSRCam Camera");
-    }
+    LaunchStreamingThreads();
     return true;
 }
 
 void AppController::StopStreamingInternal() {
     streaming_threads_running_ = false;
+    stream_error_teardown_ = false;
 
-    if (video_socket_) video_socket_->Close();
-    if (audio_socket_) audio_socket_->Close();
-    if (server_stream_) server_stream_->Close();
+    CancelActiveIo();
 
     if (video_thread_.joinable()) video_thread_.join();
     if (audio_thread_.joinable()) audio_thread_.join();
 
-    video_socket_.reset();
-    audio_socket_.reset();
-    server_stream_ = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(io_mu_);
+        video_socket_.reset();
+        audio_socket_.reset();
+        server_stream_ = nullptr;
+    }
 
     if (server_log_thread_.joinable()) {
         server_log_thread_.join();
@@ -429,9 +454,10 @@ void AppController::Stop() {
         std::lock_guard<std::mutex> lk(mu_);
         connecting = (state_ == AppState::kConnecting);
     }
+    CancelActiveIo();
     if (connecting) transport_.Disconnect();
-    StopStreamingInternal();
     JoinActionThread();
+    StopStreamingInternal();
     cancel_action_ = false;
     SetState(transport_.IsConnected() ? AppState::kStopped : AppState::kDisconnected);
     SetStatus(transport_.IsConnected() ? "Stream stopped (USB connected)" : "Disconnected");
@@ -446,10 +472,8 @@ void AppController::BeginStop() {
         std::lock_guard<std::mutex> lk(mu_);
         connecting = (state_ == AppState::kConnecting);
     }
+    CancelActiveIo();
     if (connecting) transport_.Disconnect();
-    if (video_socket_) video_socket_->Close();
-    if (audio_socket_) audio_socket_->Close();
-    if (server_stream_) server_stream_->Close();
     JoinActionThread();
     StopStreamingInternal();
     cancel_action_ = false;
@@ -479,7 +503,8 @@ void AppController::VideoThreadLoop() {
                 SetError(!srv_err.empty() ? ("video stream closed: " + srv_err)
                                           : "video stream closed before codec header");
                 streaming_threads_running_ = false;
-                if (audio_socket_) audio_socket_->Close();
+                stream_error_teardown_ = true;
+                CancelActiveIo();
                 SetState(transport_.IsConnected() ? AppState::kReady : AppState::kDisconnected);
             }
             return;
@@ -488,7 +513,8 @@ void AppController::VideoThreadLoop() {
             if (streaming_threads_running_) {
                 SetError("unexpected video stream codec id from server");
                 streaming_threads_running_ = false;
-                if (audio_socket_) audio_socket_->Close();
+                stream_error_teardown_ = true;
+                CancelActiveIo();
                 SetState(transport_.IsConnected() ? AppState::kReady : AppState::kDisconnected);
             }
             return;
@@ -500,16 +526,18 @@ void AppController::VideoThreadLoop() {
     int frames_since_tick = 0;
     std::vector<uint8_t> pending_config;
     std::vector<uint8_t> merged_buf;
+    ScrcpyStreamReader reader;
     ScrcpyPacket pkt;
 
     while (streaming_threads_running_) {
-        PacketReadStatus st = ReadScrcpyPacket(*video_socket_, &pkt, 500);
-        if (st == PacketReadStatus::kTimeout) {
+        PacketReadStatus st = reader.ReadPacket(*video_socket_, &pkt, 500, 500);
+        if (st == PacketReadStatus::kTimeout || st == PacketReadStatus::kPayloadTimeout) {
             if (!streaming_threads_running_) break;
             if (!transport_.IsConnected() || !video_socket_->IsOpen()) {
                 SetError("USB/video stream disconnected");
                 streaming_threads_running_ = false;
-                if (audio_socket_) audio_socket_->Close();
+                stream_error_teardown_ = true;
+                CancelActiveIo();
                 SetState(transport_.IsConnected() ? AppState::kReady : AppState::kDisconnected);
                 break;
             }
@@ -527,7 +555,8 @@ void AppController::VideoThreadLoop() {
                                                  ? "invalid scrcpy video packet header"
                                                  : "video stream closed by device"));
                 streaming_threads_running_ = false;
-                if (audio_socket_) audio_socket_->Close();
+                stream_error_teardown_ = true;
+                CancelActiveIo();
                 SetState(transport_.IsConnected() ? AppState::kReady : AppState::kDisconnected);
             }
             break;
@@ -541,7 +570,7 @@ void AppController::VideoThreadLoop() {
             continue;
         }
         if (pkt.is_config) {
-            pending_config = std::move(pkt.payload);
+            pending_config.insert(pending_config.end(), pkt.payload.begin(), pkt.payload.end());
             continue;
         }
 
@@ -565,7 +594,8 @@ void AppController::VideoThreadLoop() {
                                        *vcam_sink_, &decoded_frames, &err)) {
             SetError("video decode error: " + err);
             streaming_threads_running_ = false;
-            if (audio_socket_) audio_socket_->Close();
+            stream_error_teardown_ = true;
+            CancelActiveIo();
             SetState(transport_.IsConnected() ? AppState::kReady : AppState::kDisconnected);
             break;
         }
@@ -605,10 +635,11 @@ void AppController::AudioThreadLoop() {
         break;
     }
 
+    ScrcpyStreamReader reader;
     ScrcpyPacket pkt;
     while (streaming_threads_running_) {
-        PacketReadStatus st = ReadScrcpyPacket(*audio_socket_, &pkt, 500);
-        if (st == PacketReadStatus::kTimeout) {
+        PacketReadStatus st = reader.ReadPacket(*audio_socket_, &pkt, 500, 500);
+        if (st == PacketReadStatus::kTimeout || st == PacketReadStatus::kPayloadTimeout) {
             if (!streaming_threads_running_ || !transport_.IsConnected() ||
                 !audio_socket_->IsOpen()) {
                 break;
@@ -640,13 +671,26 @@ void AppController::SetStatus(const std::string& s) {
 }
 
 StreamMetrics AppController::GetMetrics() {
+    std::string audio_err;
+    {
+        std::unique_lock<std::mutex> action_lk(action_mu_, std::try_to_lock);
+        if (action_lk.owns_lock() && !action_busy_.load()) {
+            if (stream_error_teardown_.exchange(false)) {
+                StopStreamingInternal();
+            } else if (streaming_threads_running_.load() && audio_sink_ &&
+                       !audio_sink_->IsHealthy()) {
+                audio_err = audio_sink_->LastError();
+            }
+        }
+    }
+
     std::lock_guard<std::mutex> lk(mu_);
     StreamMetrics m;
     m.state = state_;
     m.busy = action_busy_.load();
     m.fps = fps_.load();
     m.decode_latency_ms = decode_latency_ms_.load();
-    m.total_latency_ms = decode_latency_ms_.load();
+    m.total_latency_ms = 0.0; // phone capture clock is not synced to PC clock
     m.using_hw_accel = using_hw_accel_.load();
     m.usb_connected = transport_.IsConnected();
     m.vcam_ready = vcam_ready_.load();
@@ -654,7 +698,7 @@ StreamMetrics AppController::GetMetrics() {
     m.active_height = active_height_.load();
     m.audio_endpoint_name = audio_endpoint_name_;
     m.audio_endpoint = audio_endpoint_name_;
-    m.status_message = status_message_;
+    m.status_message = audio_err.empty() ? status_message_ : ("Audio error: " + audio_err);
     m.last_error = last_error_;
     return m;
 }

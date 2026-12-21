@@ -1,4 +1,5 @@
 #pragma once
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 
@@ -58,5 +59,31 @@ static_assert(sizeof(VCamFrameHeader) == kFrameHeaderBytes, "VCamFrameHeader siz
 
 inline constexpr size_t kTotalSharedMemBytes =
     sizeof(VCamQueueHeader) + static_cast<size_t>(kSlotCount) * kAlignedMaxSlotBytes;
+
+inline bool AreValidEvenDimensions(int width, int height) {
+    return width > 0 && height > 0 && (width % 2) == 0 && (height % 2) == 0 &&
+           width <= static_cast<int>(kMaxSupportedWidth) &&
+           height <= static_cast<int>(kMaxSupportedHeight);
+}
+
+inline uint32_t Rgb24Stride(int width) {
+    if (width <= 0) return 0;
+    return (static_cast<uint32_t>(width) * 3u + 3u) & ~3u;
+}
+
+inline long ClampBitsPerSecond(uint64_t bps) {
+    constexpr uint64_t kMaxLong = static_cast<uint64_t>(INT32_MAX);
+    return static_cast<long>(bps > kMaxLong ? kMaxLong : bps);
+}
+
+inline bool ValidateSlotOffset(uint32_t offset, uint32_t width, uint32_t height,
+                               size_t total_bytes = kTotalSharedMemBytes) {
+    if (offset < sizeof(VCamQueueHeader) || offset >= total_bytes) return false;
+    if (!AreValidEvenDimensions(static_cast<int>(width), static_cast<int>(height))) return false;
+    const size_t nv12_bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 3 / 2;
+    if (nv12_bytes > total_bytes - kFrameHeaderBytes) return false;
+    const size_t needed = static_cast<size_t>(kFrameHeaderBytes) + nv12_bytes;
+    return static_cast<size_t>(offset) <= total_bytes - needed;
+}
 
 } // namespace ssrcam::vcam

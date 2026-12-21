@@ -1,5 +1,6 @@
 #include "video_decoder.h"
 
+#include <climits>
 #include <cstring>
 
 namespace ssrcam {
@@ -32,12 +33,6 @@ bool VideoDecoder::InitInternal(bool hw_accel_preferred, std::string* error) {
     codec_ = avcodec_find_decoder(AV_CODEC_ID_H264);
     if (!codec_) {
         if (error) *error = "H.264 decoder not available in this ffmpeg build";
-        return false;
-    }
-    parser_ = av_parser_init(codec_->id);
-    if (!parser_) {
-        if (error) *error = "failed to init H.264 bitstream parser";
-        Shutdown();
         return false;
     }
     codec_ctx_ = avcodec_alloc_context3(codec_);
@@ -109,19 +104,28 @@ bool VideoDecoder::FallbackToSoftware(std::string* error) {
 bool VideoDecoder::FeedData(const uint8_t* data, size_t len, VCamSink& sink, int* out_frames,
                             std::string* error) {
     if (out_frames) *out_frames = 0;
-    if (!codec_ctx_ || !parser_) {
+    if (!codec_ctx_ || !codec_) {
         if (error) *error = "video decoder not initialized";
         return false;
+    }
+    if (!parser_) {
+        parser_ = av_parser_init(codec_->id);
+        if (!parser_) {
+            if (error) *error = "failed to init H.264 bitstream parser";
+            return false;
+        }
     }
 
     const uint8_t* p = data;
     size_t remaining = len;
     while (remaining > 0) {
+        const size_t chunk = remaining > static_cast<size_t>(INT_MAX)
+                                 ? static_cast<size_t>(INT_MAX)
+                                 : remaining;
         uint8_t* out_data = nullptr;
         int out_len = 0;
         int consumed = av_parser_parse2(parser_, codec_ctx_, &out_data, &out_len, p,
-                                        static_cast<int>(remaining), AV_NOPTS_VALUE,
-                                        AV_NOPTS_VALUE, 0);
+                                        static_cast<int>(chunk), AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
         if (consumed < 0) {
             if (error) *error = "H.264 parser error";
             return false;
@@ -145,6 +149,10 @@ bool VideoDecoder::FeedPacket(const uint8_t* data, size_t len, int64_t pts_us, V
         return false;
     }
     if (!data || len == 0) return true;
+    if (len > static_cast<size_t>(INT_MAX)) {
+        if (error) *error = "video packet exceeds INT_MAX bytes";
+        return false;
+    }
 
     av_packet_unref(pkt_);
     if (av_new_packet(pkt_, static_cast<int>(len)) < 0) {
@@ -176,15 +184,32 @@ bool VideoDecoder::FeedPacket(const uint8_t* data, size_t len, int64_t pts_us, V
 
 bool VideoDecoder::DecodeAndEmit(AVPacket* pkt, VCamSink& sink, int* out_frames,
                                  std::string* error) {
-    int rc = avcodec_send_packet(codec_ctx_, pkt);
-    if (rc < 0 && rc != AVERROR(EAGAIN)) {
-        char errbuf[128] = {};
-        av_strerror(rc, errbuf, sizeof(errbuf));
-        if (error) *error = std::string("avcodec_send_packet failed: ") + errbuf;
+    constexpr int kMaxSendRetries = 8;
+    bool sent = false;
+    for (int attempt = 0; attempt < kMaxSendRetries && !sent; ++attempt) {
+        int rc = avcodec_send_packet(codec_ctx_, pkt);
+        if (rc == AVERROR(EAGAIN)) {
+            if (!DrainFrames(sink, out_frames, error)) return false;
+            continue;
+        }
+        if (rc < 0) {
+            char errbuf[128] = {};
+            av_strerror(rc, errbuf, sizeof(errbuf));
+            if (error) *error = std::string("avcodec_send_packet failed: ") + errbuf;
+            return false;
+        }
+        sent = true;
+    }
+    if (!sent) {
+        if (error) *error = "avcodec_send_packet remained busy (EAGAIN)";
         return false;
     }
+    return DrainFrames(sink, out_frames, error);
+}
+
+bool VideoDecoder::DrainFrames(VCamSink& sink, int* out_frames, std::string* error) {
     while (true) {
-        rc = avcodec_receive_frame(codec_ctx_, frame_);
+        int rc = avcodec_receive_frame(codec_ctx_, frame_);
         if (rc == AVERROR(EAGAIN) || rc == AVERROR_EOF) break;
         if (rc < 0) {
             char errbuf[128] = {};
@@ -207,8 +232,8 @@ bool VideoDecoder::DecodeAndEmit(AVPacket* pkt, VCamSink& sink, int* out_frames,
             using_hw_accel_ = false;
         }
 
-        decoded_any_frame_ = true;
         bool ok = EmitFrame(to_emit, sink, error);
+        if (ok) decoded_any_frame_ = true;
         av_frame_unref(frame_);
         if (to_emit == sw_frame_) av_frame_unref(sw_frame_);
         if (!ok) return false;
@@ -219,6 +244,19 @@ bool VideoDecoder::DecodeAndEmit(AVPacket* pkt, VCamSink& sink, int* out_frames,
 
 bool VideoDecoder::EmitFrame(AVFrame* frame, VCamSink& sink, std::string* error) {
     auto src_fmt = static_cast<AVPixelFormat>(frame->format);
+    if (src_fmt == AV_PIX_FMT_NV12 && frame->data[0] && frame->data[1]) {
+        VideoFrameView view;
+        view.y_plane = frame->data[0];
+        view.uv_plane = frame->data[1];
+        view.y_linesize = frame->linesize[0];
+        view.uv_linesize = frame->linesize[1];
+        view.width = frame->width;
+        view.height = frame->height;
+        view.pts_us = frame->pts == AV_NOPTS_VALUE ? 0 : frame->pts;
+        sink.PushFrame(view);
+        return true;
+    }
+
     if (!sws_ || sws_src_w_ != frame->width || sws_src_h_ != frame->height ||
         sws_src_fmt_ != src_fmt) {
         if (sws_) sws_freeContext(sws_);

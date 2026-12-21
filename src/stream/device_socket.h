@@ -28,6 +28,7 @@ public:
 
     bool IsOpen() const;
     void Close();
+    std::shared_ptr<adb::AdbStream> UnderlyingStream() const { return stream_; }
 
 private:
     std::shared_ptr<adb::AdbStream> stream_;

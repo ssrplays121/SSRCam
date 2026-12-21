@@ -173,11 +173,19 @@ public:
         }
         std::lock_guard<std::mutex> lk(name_mu_);
         endpoint_name_.clear();
+        healthy_ = false;
     }
 
     std::string EndpointName() const override {
         std::lock_guard<std::mutex> lk(name_mu_);
         return endpoint_name_;
+    }
+
+    bool IsHealthy() const override { return healthy_.load(); }
+
+    std::string LastError() const override {
+        std::lock_guard<std::mutex> lk(name_mu_);
+        return last_error_;
     }
 
 private:
@@ -189,6 +197,7 @@ private:
         IMMDeviceEnumerator* enumr = nullptr;
         IAudioClient* audio_client = nullptr;
         IAudioRenderClient* render_client = nullptr;
+        HANDLE render_event = nullptr;
 
         auto cleanup = [&]() {
             if (render_client) {
@@ -199,6 +208,10 @@ private:
                 audio_client->Stop();
                 audio_client->Release();
                 audio_client = nullptr;
+            }
+            if (render_event) {
+                CloseHandle(render_event);
+                render_event = nullptr;
             }
             if (enumr) {
                 enumr->Release();
@@ -243,27 +256,6 @@ private:
                 }
             }
         }
-        if (chosen_id.empty() && GetFileAttributesW(L"driver_setup.exe") != INVALID_FILE_ATTRIBUTES) {
-            STARTUPINFOW si{};
-            si.cb = sizeof(si);
-            PROCESS_INFORMATION pi{};
-            wchar_t cmd[] = L"driver_setup.exe /S /VERYSILENT";
-            if (CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si,
-                               &pi)) {
-                WaitForSingleObject(pi.hProcess, 30000);
-                CloseHandle(pi.hProcess);
-                CloseHandle(pi.hThread);
-            }
-            scanned = ScanRenderDevices(enumr);
-            for (const auto& d : scanned) {
-                if (d.priority >= 0) {
-                    chosen_id = d.id;
-                    chosen_name = WideToUtf8(d.name.c_str());
-                    break;
-                }
-            }
-        }
-
         if (chosen_id.empty()) {
             init_error = "no virtual microphone driver found — click 'Install Audio Driver' or run scripts/install_audio_driver.ps1";
             cleanup();
@@ -292,38 +284,65 @@ private:
         wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
 
         bool initialized = false;
+        bool using_event = false;
+        render_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+
         hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
                               reinterpret_cast<void**>(&audio_client));
-        if (SUCCEEDED(hr) && audio_client) {
+        if (SUCCEEDED(hr) && audio_client && render_event) {
             if (audio_client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &wfx, nullptr) == S_OK) {
-                REFERENCE_TIME min_period = 50000;
+                REFERENCE_TIME min_period = 100000;
                 audio_client->GetDevicePeriod(nullptr, &min_period);
-                REFERENCE_TIME buf_duration = min_period > 0 ? min_period : 50000;
-                hr = audio_client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE,
-                                              AUDCLNT_STREAMFLAGS_NOPERSIST, buf_duration,
+                REFERENCE_TIME buf_duration = min_period > 0 ? min_period : 100000;
+                const DWORD excl_flags = AUDCLNT_STREAMFLAGS_NOPERSIST |
+                                         AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+                hr = audio_client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, excl_flags, buf_duration,
                                               buf_duration, &wfx, nullptr);
-                if (SUCCEEDED(hr)) initialized = true;
+                if (SUCCEEDED(hr) && SUCCEEDED(audio_client->SetEventHandle(render_event))) {
+                    initialized = true;
+                    using_event = true;
+                }
             }
             if (!initialized) {
                 audio_client->Release();
                 audio_client = nullptr;
             }
+        } else if (audio_client) {
+            audio_client->Release();
+            audio_client = nullptr;
         }
 
         if (!initialized) {
             hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
                                   reinterpret_cast<void**>(&audio_client));
             if (SUCCEEDED(hr) && audio_client) {
-                const DWORD shared_flags = AUDCLNT_STREAMFLAGS_NOPERSIST |
-                                           AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
-                                           AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-                hr = audio_client->Initialize(AUDCLNT_SHAREMODE_SHARED, shared_flags, 200000, 0,
-                                              &wfx, nullptr);
-                if (FAILED(hr)) {
-                    hr = audio_client->Initialize(AUDCLNT_SHAREMODE_SHARED, shared_flags, 0, 0,
-                                                  &wfx, nullptr);
+                DWORD shared_flags = AUDCLNT_STREAMFLAGS_NOPERSIST |
+                                     AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                                     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                if (render_event) {
+                    hr = audio_client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                                                  shared_flags | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                                  200000, 0, &wfx, nullptr);
+                    if (SUCCEEDED(hr) && SUCCEEDED(audio_client->SetEventHandle(render_event))) {
+                        initialized = true;
+                        using_event = true;
+                    } else {
+                        audio_client->Release();
+                        audio_client = nullptr;
+                        hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                              reinterpret_cast<void**>(&audio_client));
+                    }
                 }
-                if (SUCCEEDED(hr)) initialized = true;
+                if (!initialized && SUCCEEDED(hr) && audio_client) {
+                    // Fallback without event callback: use a larger 40ms buffer to avoid underruns.
+                    hr = audio_client->Initialize(AUDCLNT_SHAREMODE_SHARED, shared_flags, 400000, 0,
+                                                  &wfx, nullptr);
+                    if (FAILED(hr)) {
+                        hr = audio_client->Initialize(AUDCLNT_SHAREMODE_SHARED, shared_flags, 0, 0,
+                                                      &wfx, nullptr);
+                    }
+                    if (SUCCEEDED(hr)) initialized = true;
+                }
             }
         }
         device->Release();
@@ -363,7 +382,9 @@ private:
         {
             std::lock_guard<std::mutex> lk(name_mu_);
             endpoint_name_ = chosen_name;
+            last_error_.clear();
         }
+        healthy_ = true;
         init_promise.set_value(true);
 
         DWORD task_index = 0;
@@ -372,33 +393,56 @@ private:
         constexpr size_t kTargetSamples = kAudioSampleRate * kAudioChannels / 40;     // 25ms
 
         while (running_) {
+            if (using_event) {
+                DWORD wait_rc = WaitForSingleObject(render_event, 20);
+                if (wait_rc == WAIT_FAILED) {
+                    std::lock_guard<std::mutex> lk(name_mu_);
+                    last_error_ = "WASAPI render event wait failed";
+                    healthy_ = false;
+                    break;
+                }
+                if (!running_) break;
+            }
+
             UINT32 padding = 0;
             HRESULT pad_hr = audio_client->GetCurrentPadding(&padding);
             if (FAILED(pad_hr)) {
-                if (pad_hr == AUDCLNT_E_DEVICE_INVALIDATED) break;
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                if (pad_hr == AUDCLNT_E_DEVICE_INVALIDATED) {
+                    std::lock_guard<std::mutex> lk(name_mu_);
+                    last_error_ = "virtual audio device disconnected/invalidated";
+                    healthy_ = false;
+                    break;
+                }
+                if (!using_event) std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 continue;
             }
             if (padding >= buffer_frames) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (!using_event) std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 continue;
             }
             UINT32 frames_available = buffer_frames - padding;
             BYTE* data = nullptr;
             HRESULT buf_hr = render_client->GetBuffer(frames_available, &data);
             if (FAILED(buf_hr) || !data) {
-                if (buf_hr == AUDCLNT_E_DEVICE_INVALIDATED) break;
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (buf_hr == AUDCLNT_E_DEVICE_INVALIDATED) {
+                    std::lock_guard<std::mutex> lk(name_mu_);
+                    last_error_ = "virtual audio device disconnected/invalidated";
+                    healthy_ = false;
+                    break;
+                }
+                if (!using_event) std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 continue;
             }
 
             if (source_->AvailableToRead() > kMaxLatencySamples) {
-                source_->TrimTo(kTargetSamples);
+                source_->TrimTo(kTargetSamples, kAudioChannels);
             }
             source_->Read(reinterpret_cast<int16_t*>(data),
                           static_cast<size_t>(frames_available) * kAudioChannels);
             render_client->ReleaseBuffer(frames_available, 0);
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            if (!using_event) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
         }
 
         if (task) AvRevertMmThreadCharacteristics(task);
@@ -407,10 +451,12 @@ private:
 
     RingBufferI16* source_ = nullptr;
     std::atomic<bool> running_{false};
+    std::atomic<bool> healthy_{false};
     std::thread render_thread_;
     mutable std::mutex name_mu_;
     std::string preferred_id_;
     std::string endpoint_name_;
+    std::string last_error_;
 };
 
 } // namespace

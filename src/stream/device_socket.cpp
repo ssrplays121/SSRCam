@@ -30,6 +30,7 @@ bool DeviceSocket::ReadExact(uint8_t* buf, size_t len, int timeout_ms, bool* out
     }
 
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    bool first_attempt = true;
     while (pending_.size() < len) {
         int remaining_ms = timeout_ms;
         if (timeout_ms >= 0) {
@@ -37,10 +38,15 @@ bool DeviceSocket::ReadExact(uint8_t* buf, size_t len, int timeout_ms, bool* out
                 deadline - std::chrono::steady_clock::now());
             remaining_ms = static_cast<int>(rem.count());
             if (remaining_ms <= 0) {
-                if (out_eof) *out_eof = !stream_->IsOpen();
-                return false;
+                if (first_attempt) {
+                    remaining_ms = 0; // still drain any bytes already buffered
+                } else {
+                    if (out_eof) *out_eof = !stream_->IsOpen();
+                    return false;
+                }
             }
         }
+        first_attempt = false;
         uint8_t tmp[64 * 1024];
         bool eof = false;
         size_t n = stream_->Read(tmp, sizeof(tmp), remaining_ms, &eof);

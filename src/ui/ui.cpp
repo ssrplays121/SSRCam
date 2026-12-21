@@ -1,5 +1,6 @@
 #include "ui.h"
 
+#include <chrono>
 #include <imgui.h>
 #include <iterator>
 #include <string>
@@ -12,6 +13,32 @@
 namespace ssrcam {
 
 namespace {
+#if defined(_WIN32)
+std::wstring GetExeRelativeScriptPath(const wchar_t* rel_path) {
+    std::wstring exe_path(MAX_PATH, L'\0');
+    while (true) {
+        DWORD n = GetModuleFileNameW(nullptr, exe_path.data(), static_cast<DWORD>(exe_path.size()));
+        if (n == 0) return rel_path;
+        if (n < exe_path.size()) {
+            exe_path.resize(n);
+            break;
+        }
+        if (exe_path.size() >= 32768) return rel_path;
+        exe_path.resize(exe_path.size() * 2);
+    }
+    size_t slash = exe_path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return rel_path;
+    return exe_path.substr(0, slash + 1) + rel_path;
+}
+
+bool DetectVirtualAudio() {
+    for (const auto& ep : AudioSink::EnumerateOutputEndpoints()) {
+        if (ep.is_virtual) return true;
+    }
+    return false;
+}
+#endif
+
 const Resolution kResolutionOptions[] = {{1280, 720}, {1920, 1080}, {3840, 2160}};
 const int kFpsOptions[] = {0, 24, 30, 60};
 
@@ -65,7 +92,7 @@ void DrawControlPanel(AppController& controller) {
 
     ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(860, 580), ImGuiCond_FirstUseEver);
-    ImGui::Begin("ssrcam - Ultra-Low Latency VCam");
+    ImGui::Begin("SSRCam - Ultra-Low Latency VCam");
 
     ImGui::SeparatorText("Device Selection");
     std::string preview = (selected_device_idx >= 0 &&
@@ -95,6 +122,7 @@ void DrawControlPanel(AppController& controller) {
     ImGui::Text("Status: [%s]  |  USB Transport: Direct", StateLabel(metrics.state));
 
     ImGui::SeparatorText("Video Configuration");
+    ImGui::BeginDisabled(ui_locked);
     int facing_idx = settings.facing == CameraFacing::kBack ? 0 : 1;
     if (ImGui::RadioButton("Back / Main Sensor", facing_idx == 0)) facing_idx = 0;
     ImGui::SameLine();
@@ -119,37 +147,51 @@ void DrawControlPanel(AppController& controller) {
     }
     settings.fps = kFpsOptions[fps_idx];
     ImGui::Checkbox("Prefer Hardware H.264 Decode (D3D11VA / VAAPI)", &settings.hw_accel);
+    ImGui::EndDisabled();
     ImGui::Text("Virtual Camera Target: SSRCam Camera (NV12)");
 
     ImGui::SeparatorText("Audio Configuration");
+    ImGui::BeginDisabled(ui_locked);
     ImGui::Checkbox("Enable Device Microphone", &settings.enable_audio);
+    ImGui::EndDisabled();
     ImGui::Text("Sample Rate: 48000 Hz | Channels: 2 (Stereo) | Output: %s",
                 metrics.audio_endpoint.empty() ? "SSRCam Microphone (auto-detect)"
                                                : metrics.audio_endpoint.c_str());
 #if defined(_WIN32)
-    static bool has_virtual_audio = []() {
-        for (const auto& ep : AudioSink::EnumerateOutputEndpoints()) {
-            if (ep.is_virtual) return true;
+    static bool has_virtual_audio = DetectVirtualAudio();
+    static auto last_audio_check = std::chrono::steady_clock::now();
+    if (!has_virtual_audio && settings.enable_audio) {
+        auto now = std::chrono::steady_clock::now();
+        if (now - last_audio_check > std::chrono::seconds(2)) {
+            has_virtual_audio = DetectVirtualAudio();
+            last_audio_check = now;
         }
-        return false;
-    }();
+    }
     if (!has_virtual_audio && settings.enable_audio) {
         ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.35f, 1.0f),
                            "No virtual microphone driver detected.");
         ImGui::SameLine();
         if (ImGui::SmallButton("Install Audio Driver (UAC)")) {
-            ShellExecuteW(nullptr, L"open", L"powershell.exe",
-                          L"-ExecutionPolicy Bypass -File scripts\\install_audio_driver.ps1",
-                          nullptr, SW_SHOWNORMAL);
+            std::wstring script_path = GetExeRelativeScriptPath(L"scripts\\install_audio_driver.ps1");
+            std::wstring params = L"-ExecutionPolicy Bypass -File \"" + script_path + L"\"";
+            ShellExecuteW(nullptr, L"open", L"powershell.exe", params.c_str(), nullptr,
+                          SW_SHOWNORMAL);
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Re-check")) {
+            has_virtual_audio = DetectVirtualAudio();
+            last_audio_check = std::chrono::steady_clock::now();
         }
     }
 #endif
 
     ImGui::SeparatorText("Real-Time Metrics & Status");
-    ImGui::Text("State: %s | FPS: %.1f | Decode Latency: %.1fms | Total: %.1fms",
-                StateLabel(metrics.state), metrics.fps, metrics.decode_latency_ms,
-                metrics.total_latency_ms);
+    ImGui::Text("State: %s | FPS: %.1f | Decode + Push: %.1fms", StateLabel(metrics.state),
+                metrics.fps, metrics.decode_latency_ms);
     ImGui::Text("HW Accel: %s", metrics.using_hw_accel ? "yes" : "no (software decode)");
+    if (!metrics.status_message.empty()) {
+        ImGui::Text("Info: %s", metrics.status_message.c_str());
+    }
     if (!metrics.last_error.empty()) {
         ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "Status / Error: %s",
                            metrics.last_error.c_str());

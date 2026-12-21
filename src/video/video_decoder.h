@@ -38,6 +38,7 @@ private:
     bool InitInternal(bool hw_accel_preferred, std::string* error);
     bool FallbackToSoftware(std::string* error);
     bool DecodeAndEmit(AVPacket* pkt, VCamSink& sink, int* out_frames, std::string* error);
+    bool DrainFrames(VCamSink& sink, int* out_frames, std::string* error);
     bool EmitFrame(AVFrame* frame, VCamSink& sink, std::string* error);
 
     const AVCodec* codec_ = nullptr;

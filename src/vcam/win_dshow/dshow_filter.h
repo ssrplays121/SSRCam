@@ -123,6 +123,7 @@ private:
     AM_MEDIA_TYPE media_type_{};
     int width_ = 1280;
     int height_ = 720;
+    bool rgb_top_down_ = false;
     REFERENCE_TIME frame_interval_ = 333333; // 30 fps
     GUID subtype_ = MEDIASUBTYPE_NV12;
 
