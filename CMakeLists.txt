@@ -91,9 +91,12 @@ if(SSRCAM_BUILD_APP)
     )
     add_custom_target(embed_server_jar DEPENDS ${SERVER_JAR_HEADER})
 
-    # Quiet static library for Dear ImGui + GLAD
-    file(GLOB IMGUI_SOURCES
-        third_party/imgui/*.cpp
+    # Quiet static library for Dear ImGui + GLAD (explicit list excludes imgui_demo.cpp)
+    set(IMGUI_SOURCES
+        third_party/imgui/imgui.cpp
+        third_party/imgui/imgui_draw.cpp
+        third_party/imgui/imgui_tables.cpp
+        third_party/imgui/imgui_widgets.cpp
         third_party/imgui/backends/imgui_impl_glfw.cpp
         third_party/imgui/backends/imgui_impl_opengl3.cpp
     )

@@ -10,7 +10,7 @@
 #include "ui/ui.h"
 
 #ifndef SSRCAM_VERSION
-#define SSRCAM_VERSION "0.1.0"
+#define SSRCAM_VERSION "1.0.0"
 #endif
 
 int main(int argc, char** argv) {

@@ -51,13 +51,7 @@ jobs:
 
       - name: Download & verify scrcpy-server
         shell: pwsh
-        run: |
-          $config = Get-Content -Path .\config\upstreams.json -Raw | ConvertFrom-Json
-          $srv = $config.components | Where-Object { $_.name -eq "scrcpy-server" }
-          New-Item -ItemType Directory -Path resources -Force | Out-Null
-          Invoke-WebRequest -Uri $srv.url -OutFile resources/scrcpy-server.jar -UseBasicParsing
-          $actual = (Get-FileHash -Path resources/scrcpy-server.jar -Algorithm SHA256).Hash.ToUpperInvariant()
-          if ($actual -ne $srv.sha256.ToUpperInvariant()) { throw "scrcpy-server.jar SHA-256 mismatch" }
+        run: pwsh -File scripts/fetch_scrcpy_server.ps1
 
       - name: Build & Test Release
         run: |
@@ -70,12 +64,13 @@ jobs:
         run: |
           $tag = "${{ needs.release-please.outputs.tag_name }}"
           $stage = "dist/SSRCam-$tag-windows-x64"
-          New-Item -ItemType Directory -Path "$stage/scripts" -Force | Out-Null
+          New-Item -ItemType Directory -Path "$stage/scripts", "$stage/config" -Force | Out-Null
           Copy-Item build/SSRCam.exe, build/ssrcam_vcam.dll, LICENSE, NOTICE, README.md, CHANGELOG.md -Destination $stage
           Copy-Item scripts/install_audio_driver.ps1 -Destination "$stage/scripts/"
-          # Bundle MinGW64 runtime DLLs
+          Copy-Item config/upstreams.json -Destination "$stage/config/"
+          # Bundle MinGW64 runtime DLLs for both SSRCam.exe and ssrcam_vcam.dll
           $mingwBin = "C:\msys64\mingw64\bin"
-          $deps = & bash -c "ldd build/SSRCam.exe | grep '/mingw64/bin/' | awk '{print \$3}'"
+          $deps = & bash -c "ldd build/SSRCam.exe build/ssrcam_vcam.dll | grep '/mingw64/bin/' | awk '{print \$3}' | sort -u"
           foreach ($d in $deps) {
               $winPath = $d -replace '^/mingw64/bin/', "$mingwBin\"
               if (Test-Path $winPath) { Copy-Item $winPath -Destination $stage -Force }
@@ -106,13 +101,7 @@ jobs:
 
       - name: Download & verify scrcpy-server
         shell: pwsh
-        run: |
-          $config = Get-Content -Path .\config\upstreams.json -Raw | ConvertFrom-Json
-          $srv = $config.components | Where-Object { $_.name -eq "scrcpy-server" }
-          New-Item -ItemType Directory -Path resources -Force | Out-Null
-          Invoke-WebRequest -Uri $srv.url -OutFile resources/scrcpy-server.jar -UseBasicParsing
-          $actual = (Get-FileHash -Path resources/scrcpy-server.jar -Algorithm SHA256).Hash.ToUpperInvariant()
-          if ($actual -ne $srv.sha256.ToUpperInvariant()) { throw "scrcpy-server.jar SHA-256 mismatch" }
+        run: pwsh -File scripts/fetch_scrcpy_server.ps1
 
       - name: Build & Test Release
         run: |

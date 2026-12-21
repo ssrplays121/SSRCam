@@ -30,7 +30,7 @@ SSRCam uses or integrates the following open-source projects:
 4. GLAD (Dav1dde/glad)
    - License: MIT License
    - Source:  https://github.com/Dav1dde/glad
-   - Usage:   OpenGL 3.3 Core function loader (third_party/glad)
+   - Usage:   OpenGL 4.0 Core function loader generated with glad 0.1.36 (context requested: OpenGL 3.0; third_party/glad)
 
 5. doctest (doctest/doctest)
    - License: MIT License
