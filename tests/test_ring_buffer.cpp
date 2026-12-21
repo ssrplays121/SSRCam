@@ -43,3 +43,26 @@ TEST_CASE("RingBufferI16 TrimTo keeps bounded tail") {
     CHECK(out[1] == 7);
     CHECK(out[2] == 8);
 }
+
+TEST_CASE("RingBufferI16 zero-capacity safety and frame-aligned TrimTo") {
+    ssrcam::RingBufferI16 empty(0);
+    const int16_t src[] = {1, 2};
+    int16_t dst[] = {9, 9};
+    CHECK(empty.Write(src, 2) == 0);
+    CHECK(empty.Read(dst, 2) == 0);
+    CHECK(dst[0] == 0);
+    CHECK(dst[1] == 0);
+
+    ssrcam::RingBufferI16 stereo(16);
+    const int16_t frames[] = {1, 10, 2, 20, 3, 30, 4, 40, 5, 50};
+    REQUIRE(stereo.Write(frames, 10) == 10);
+    // Asking to keep 3 samples with alignment=2 drops 6 (keeps 4 = 2 stereo pairs).
+    stereo.TrimTo(3, 2);
+    CHECK(stereo.AvailableToRead() == 4);
+    int16_t out[4] = {};
+    CHECK(stereo.Read(out, 4) == 4);
+    CHECK(out[0] == 4);
+    CHECK(out[1] == 40);
+    CHECK(out[2] == 5);
+    CHECK(out[3] == 50);
+}

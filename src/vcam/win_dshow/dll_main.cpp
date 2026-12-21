@@ -64,6 +64,8 @@ bool SetRegString(HKEY root, const wchar_t* subkey, const wchar_t* name, const w
     return rc == ERROR_SUCCESS;
 }
 
+void UnregisterUnderRoot(HKEY root);
+
 HRESULT RegisterUnderRoot(HKEY root, const wchar_t* dll_path) {
     using namespace ssrcam::vcam;
     std::wstring clsid_key = std::wstring(L"Software\\Classes\\CLSID\\") + kClsidString;
@@ -72,16 +74,14 @@ HRESULT RegisterUnderRoot(HKEY root, const wchar_t* dll_path) {
         std::wstring(L"Software\\Classes\\CLSID\\{860BB310-5D01-11D0-BD3B-00A0C911CE86}\\Instance\\") +
         kClsidString;
 
-    if (!SetRegString(root, clsid_key.c_str(), nullptr, kVcamFriendlyName)) {
+    if (!SetRegString(root, clsid_key.c_str(), nullptr, kVcamFriendlyName) ||
+        !SetRegString(root, inproc_key.c_str(), nullptr, dll_path) ||
+        !SetRegString(root, inproc_key.c_str(), L"ThreadingModel", L"Both") ||
+        !SetRegString(root, instance_key.c_str(), L"FriendlyName", kVcamFriendlyName) ||
+        !SetRegString(root, instance_key.c_str(), L"CLSID", kClsidString)) {
+        UnregisterUnderRoot(root);
         return E_ACCESSDENIED;
     }
-    if (!SetRegString(root, inproc_key.c_str(), nullptr, dll_path)) return E_ACCESSDENIED;
-    if (!SetRegString(root, inproc_key.c_str(), L"ThreadingModel", L"Both")) return E_ACCESSDENIED;
-
-    if (!SetRegString(root, instance_key.c_str(), L"FriendlyName", kVcamFriendlyName)) {
-        return E_ACCESSDENIED;
-    }
-    if (!SetRegString(root, instance_key.c_str(), L"CLSID", kClsidString)) return E_ACCESSDENIED;
     return S_OK;
 }
 
@@ -120,15 +120,26 @@ extern "C" HRESULT __stdcall DllCanUnloadNow() {
 }
 
 extern "C" HRESULT __stdcall DllRegisterServer() {
-    wchar_t dll_path[MAX_PATH] = {};
-    if (!GetModuleFileNameW(g_module, dll_path, MAX_PATH)) {
-        return HRESULT_FROM_WIN32(GetLastError());
+    std::wstring dll_path(MAX_PATH, L'\0');
+    while (true) {
+        DWORD n = GetModuleFileNameW(g_module, dll_path.data(), static_cast<DWORD>(dll_path.size()));
+        if (n == 0) {
+            return HRESULT_FROM_WIN32(GetLastError());
+        }
+        if (n < dll_path.size()) {
+            dll_path.resize(n);
+            break;
+        }
+        if (dll_path.size() >= 32768) {
+            return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+        }
+        dll_path.resize(dll_path.size() * 2);
     }
     // Prefer HKLM when elevated; fall back to per-user HKCU so non-admin users work too.
-    if (SUCCEEDED(RegisterUnderRoot(HKEY_LOCAL_MACHINE, dll_path))) {
+    if (SUCCEEDED(RegisterUnderRoot(HKEY_LOCAL_MACHINE, dll_path.c_str()))) {
         return S_OK;
     }
-    return RegisterUnderRoot(HKEY_CURRENT_USER, dll_path);
+    return RegisterUnderRoot(HKEY_CURRENT_USER, dll_path.c_str());
 }
 
 extern "C" HRESULT __stdcall DllUnregisterServer() {

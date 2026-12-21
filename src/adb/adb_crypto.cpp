@@ -12,6 +12,7 @@
 #if defined(_WIN32)
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -40,8 +41,25 @@ std::string Base64Encode(const uint8_t* data, size_t len) {
     std::string out(out_len, '\0');
     int written = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(out.data()), data,
                                   static_cast<int>(len));
-    out.resize(written);
+    if (written < 0) return {};
+    out.resize(static_cast<size_t>(written));
     return out;
+}
+
+FILE* OpenKeyFile(const std::string& path, bool write_private) {
+#if defined(_WIN32)
+    fs::path p = fs::path(reinterpret_cast<const char8_t*>(path.c_str()));
+    return _wfopen(p.c_str(), write_private ? L"wb" : L"rb");
+#else
+    if (write_private) {
+        int fd = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
+        if (fd < 0) return nullptr;
+        FILE* f = fdopen(fd, "wb");
+        if (!f) close(fd);
+        return f;
+    }
+    return fopen(path.c_str(), "rb");
+#endif
 }
 
 std::string LocalUserHost() {
@@ -93,12 +111,12 @@ bool AdbCrypto::LoadOrGenerate(const std::string& key_dir) {
 }
 
 bool AdbCrypto::LoadPrivate(const std::string& priv_path) {
-    FILE* f = fopen(priv_path.c_str(), "rb");
+    FILE* f = OpenKeyFile(priv_path, false);
     if (!f) return false;
     EVP_PKEY* pkey = PEM_read_PrivateKey(f, nullptr, nullptr, nullptr);
     fclose(f);
     if (!pkey) return false;
-    if (EVP_PKEY_base_id(pkey) != EVP_PKEY_RSA) {
+    if (EVP_PKEY_base_id(pkey) != EVP_PKEY_RSA || EVP_PKEY_bits(pkey) != kKeyBits) {
         EVP_PKEY_free(pkey);
         return false;
     }
@@ -111,7 +129,7 @@ bool AdbCrypto::GenerateAndSave(const std::string& priv_path, const std::string&
     EVP_PKEY* pkey = EVP_RSA_gen(kKeyBits);
     if (!pkey) return false;
 
-    FILE* f = fopen(priv_path.c_str(), "wb");
+    FILE* f = OpenKeyFile(priv_path, true);
     if (!f) {
         EVP_PKEY_free(pkey);
         return false;
@@ -122,9 +140,6 @@ bool AdbCrypto::GenerateAndSave(const std::string& priv_path, const std::string&
         EVP_PKEY_free(pkey);
         return false;
     }
-#if !defined(_WIN32)
-    chmod(priv_path.c_str(), 0600);
-#endif
 
     if (pkey_) EVP_PKEY_free(pkey_);
     pkey_ = pkey;
@@ -133,8 +148,11 @@ bool AdbCrypto::GenerateAndSave(const std::string& priv_path, const std::string&
 }
 
 void AdbCrypto::SaveAdbPublicKeyFile(const std::string& pub_path) const {
-    std::ofstream out(pub_path, std::ios::trunc);
-    out << EncodePublicKeyForWire() << "\n";
+    fs::path p = fs::path(reinterpret_cast<const char8_t*>(pub_path.c_str()));
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    if (out) {
+        out << EncodePublicKeyForWire() << "\n";
+    }
 }
 
 std::vector<uint8_t> AdbCrypto::SignToken(const uint8_t* token, size_t token_len) const {
@@ -179,26 +197,32 @@ std::string AdbCrypto::EncodePublicKeyForWire() const {
     BN_CTX* ctx = BN_CTX_new();
     BIGNUM* r = BN_new();
     BIGNUM* rr = BN_new();
-    BN_set_bit(r, 32 * kRsaNumWords); // r = 2^(32*64)
-    BN_mod_sqr(rr, r, n, ctx);        // rr = r^2 mod n
+    if (!ctx || !r || !rr || !BN_set_bit(r, 32 * kRsaNumWords) ||
+        !BN_mod_sqr(rr, r, n, ctx)) {
+        BN_free(r);
+        BN_free(rr);
+        BN_CTX_free(ctx);
+        BN_free(n);
+        BN_free(e);
+        return {};
+    }
 
-    auto pack_words = [](const BIGNUM* bn, std::vector<uint32_t>& words) {
+    auto pack_words = [](const BIGNUM* bn, std::vector<uint32_t>& words) -> bool {
         std::vector<uint8_t> buf(kRsaNumWords * 4, 0);
         int bytes = BN_num_bytes(bn);
-        if (bytes <= kRsaNumWords * 4) {
-            BN_bn2bin(bn, buf.data() + (kRsaNumWords * 4 - bytes));
-        }
+        if (bytes <= 0 || bytes > kRsaNumWords * 4) return false;
+        BN_bn2bin(bn, buf.data() + (kRsaNumWords * 4 - bytes));
         for (int i = 0; i < kRsaNumWords; ++i) {
             int off = kRsaNumWords * 4 - 1 - i * 4;
             words[i] = (uint32_t(buf[off - 3]) << 24) | (uint32_t(buf[off - 2]) << 16) |
                        (uint32_t(buf[off - 1]) << 8) | uint32_t(buf[off]);
         }
+        return true;
     };
 
     std::vector<uint32_t> n_words(kRsaNumWords, 0);
     std::vector<uint32_t> rr_words(kRsaNumWords, 0);
-    pack_words(n, n_words);
-    pack_words(rr, rr_words);
+    bool packed = pack_words(n, n_words) && pack_words(rr, rr_words);
 
     uint64_t exp_val = BN_get_word(e);
 
@@ -207,6 +231,7 @@ std::string AdbCrypto::EncodePublicKeyForWire() const {
     BN_CTX_free(ctx);
     BN_free(n);
     BN_free(e);
+    if (!packed) return {};
 
     uint32_t n0inv = 0 - ModInverse32(n_words[0]);
 

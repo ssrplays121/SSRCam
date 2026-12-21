@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -15,6 +16,8 @@
 #include "adb_protocol.h"
 
 namespace adb {
+
+class AdbTransport;
 
 struct UsbDeviceInfo {
     std::string serial;
@@ -61,7 +64,11 @@ public:
 
 private:
     friend class AdbTransport;
-    class AdbTransport* transport_ = nullptr;
+    struct TransportSlot {
+        std::shared_mutex mu;
+        AdbTransport* transport = nullptr;
+    };
+    std::shared_ptr<TransportSlot> transport_slot_;
     uint32_t local_id_ = 0;
     std::atomic<uint32_t> remote_id_{0};
     std::atomic<bool> open_{false};
@@ -71,6 +78,7 @@ private:
     std::deque<uint8_t> rx_buffer_;
     bool peer_closed_ = false;
     bool write_ready_ = false;
+    bool pending_ack_ = false;
 };
 
 // Native replacement for `adb`: talks the ADB USB protocol directly via
@@ -78,6 +86,7 @@ private:
 class AdbTransport {
 public:
     friend class AdbStream;
+    AdbTransport();
     ~AdbTransport();
 
     static std::vector<UsbDeviceInfo> EnumerateDevices();
@@ -107,9 +116,11 @@ private:
                  const uint8_t* data, uint32_t len);
     void ReaderThreadLoop();
     void HandleIncoming(const Message& hdr, std::vector<uint8_t>& payload);
+    void FailHandshakeAndCloseStreams();
     void CloseAllStreams();
     uint32_t NextLocalId() { return next_local_id_.fetch_add(1); }
 
+    std::shared_ptr<AdbStream::TransportSlot> lifetime_slot_;
     libusb_device_handle* handle_ = nullptr;
     int claimed_interface_ = -1;
     uint8_t ep_in_ = 0, ep_out_ = 0;

@@ -12,8 +12,8 @@
       "name": "Virtual-Audio-Driver",
       "repo": "VirtualDrivers/Virtual-Audio-Driver",
       "pinned_version": "25.7.14",
-      "url": "https://github.com/VirtualDrivers/Virtual-Audio-Driver/releases/latest",
-      "sha256": "",
+      "url": "https://github.com/VirtualDrivers/Virtual-Audio-Driver/releases/download/25.7.14/Virtual.Audio.Driver.Signed.-.25.7.14.zip",
+      "sha256": "DD10560994DE65A7E587FB8B93C0D7E9838292D9C3566A0976C2786D727292BD",
       "license": "MIT"
     },
     {
@@ -27,8 +27,8 @@
     {
       "name": "glad",
       "repo": "Dav1dde/glad",
-      "pinned_version": "v2.0.8",
-      "url": "https://github.com/Dav1dde/glad/releases/latest",
+      "pinned_version": "v0.1.36",
+      "url": "https://github.com/Dav1dde/glad/releases/tag/v0.1.36",
       "sha256": "",
       "license": "MIT"
     },

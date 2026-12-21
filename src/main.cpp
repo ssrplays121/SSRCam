@@ -10,7 +10,7 @@
 #include "ui/ui.h"
 
 #ifndef SSRCAM_VERSION
-#define SSRCAM_VERSION "0.1.0"
+#define SSRCAM_VERSION "1.0.0"
 #endif
 
 int main(int argc, char** argv) {
@@ -52,6 +52,7 @@ int main(int argc, char** argv) {
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
     ImGui::StyleColorsDark();
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init(glsl_version);

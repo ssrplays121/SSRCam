@@ -73,17 +73,9 @@ jobs:
             libusb-1.0-0-dev libavcodec-dev libavutil-dev libavformat-dev \
             libswscale-dev libopus-dev libglfw3-dev libssl-dev libpulse-dev libgl-dev
 
-      - name: Download & verify scrcpy-server-v4.1
+      - name: Download & verify scrcpy-server
         shell: pwsh
-        run: |
-          $config = Get-Content -Path .\config\upstreams.json -Raw | ConvertFrom-Json
-          $srv = $config.components | Where-Object { $_.name -eq "scrcpy-server" }
-          New-Item -ItemType Directory -Path resources -Force | Out-Null
-          Invoke-WebRequest -Uri $srv.url -OutFile resources/scrcpy-server.jar -UseBasicParsing
-          $actual = (Get-FileHash -Path resources/scrcpy-server.jar -Algorithm SHA256).Hash.ToUpperInvariant()
-          if ($actual -ne $srv.sha256.ToUpperInvariant()) {
-              throw "scrcpy-server.jar SHA-256 mismatch: $actual"
-          }
+        run: pwsh -File scripts/fetch_scrcpy_server.ps1
 
       - name: Configure, Build & Test
         run: |

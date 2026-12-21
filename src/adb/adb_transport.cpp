@@ -12,6 +12,7 @@ namespace {
 constexpr int kUsbTimeoutMs = 5000;
 constexpr int kUsbReadPollTimeoutMs = 200;
 constexpr int kHandshakeTimeoutSec = 30;
+constexpr size_t kMaxStreamRxBufferBytes = 8 * 1024 * 1024;
 // adbd expects the CNXN identity payload to include its trailing NUL —
 // sizeof() on a string literal already counts that terminator, so callers
 // send sizeof(kSystemIdentity) (not -1) bytes for this one.
@@ -84,7 +85,15 @@ bool FindAdbInterface(libusb_device* dev, uint8_t* out_iface,
 }
 } // namespace
 
-AdbTransport::~AdbTransport() { Disconnect(); }
+AdbTransport::AdbTransport() : lifetime_slot_(std::make_shared<AdbStream::TransportSlot>()) {
+    lifetime_slot_->transport = this;
+}
+
+AdbTransport::~AdbTransport() {
+    Disconnect();
+    std::unique_lock<std::shared_mutex> lk(lifetime_slot_->mu);
+    lifetime_slot_->transport = nullptr;
+}
 
 std::vector<UsbDeviceInfo> AdbTransport::EnumerateDevices() {
     std::vector<UsbDeviceInfo> out;
@@ -255,7 +264,10 @@ bool AdbTransport::Connect(const UsbDeviceInfo& info, std::string* error) {
 }
 
 void AdbTransport::Disconnect() {
-    connected_ = false;
+    {
+        std::lock_guard<std::mutex> slk(streams_mu_);
+        connected_ = false;
+    }
     reader_running_ = false;
     {
         std::lock_guard<std::mutex> lk(handshake_mu_);
@@ -285,6 +297,22 @@ void AdbTransport::Disconnect() {
     CloseAllStreams();
 }
 
+void AdbTransport::FailHandshakeAndCloseStreams() {
+    {
+        std::lock_guard<std::mutex> slk(streams_mu_);
+        connected_ = false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(handshake_mu_);
+        if (!handshake_done_) {
+            handshake_done_ = true;
+            handshake_ok_ = false;
+        }
+    }
+    handshake_cv_.notify_all();
+    CloseAllStreams();
+}
+
 void AdbTransport::CloseAllStreams() {
     std::map<uint32_t, std::shared_ptr<AdbStream>> streams;
     {
@@ -296,7 +324,7 @@ void AdbTransport::CloseAllStreams() {
         {
             std::lock_guard<std::mutex> slk(s->mu_);
             s->peer_closed_ = true;
-            s->transport_ = nullptr;
+            s->pending_ack_ = false;
         }
         s->cv_.notify_all();
     }
@@ -311,23 +339,13 @@ void AdbTransport::ReaderThreadLoop() {
         if (rc == LIBUSB_ERROR_TIMEOUT) continue;
         if (rc == 0 && transferred == 0) continue; // USB ZLP
         if (rc != 0 || transferred != sizeof(hdr)) {
-            connected_ = false;
-            {
-                std::lock_guard<std::mutex> lk(handshake_mu_);
-                if (!handshake_done_) {
-                    handshake_done_ = true;
-                    handshake_ok_ = false;
-                }
-            }
-            handshake_cv_.notify_all();
-            CloseAllStreams();
+            FailHandshakeAndCloseStreams();
             break;
         }
 
         if (hdr.magic != (hdr.command ^ 0xFFFFFFFFu) || hdr.data_length > MAX_PAYLOAD) {
             // Desynced or corrupt ADB frame header — drop transport cleanly.
-            connected_ = false;
-            CloseAllStreams();
+            FailHandshakeAndCloseStreams();
             break;
         }
 
@@ -349,8 +367,7 @@ void AdbTransport::ReaderThreadLoop() {
                 got += static_cast<uint32_t>(chunk);
             }
             if (!payload_ok || got != hdr.data_length) {
-                connected_ = false;
-                CloseAllStreams();
+                FailHandshakeAndCloseStreams();
                 break;
             }
         }
@@ -402,6 +419,7 @@ void AdbTransport::HandleIncoming(const Message& hdr, std::vector<uint8_t>& payl
             if (hdr.command == A_OKAY) {
                 {
                     std::lock_guard<std::mutex> lk(stream->mu_);
+                    if (stream->peer_closed_) break;
                     stream->remote_id_.store(hdr.arg0);
                     stream->write_ready_ = true;
                     stream->open_ = true;
@@ -413,13 +431,23 @@ void AdbTransport::HandleIncoming(const Message& hdr, std::vector<uint8_t>& payl
                     stream->remote_id_.store(hdr.arg0);
                     rid = hdr.arg0;
                 }
+                bool send_ack = false;
                 {
                     std::lock_guard<std::mutex> lk(stream->mu_);
+                    if (stream->peer_closed_) break;
                     stream->rx_buffer_.insert(stream->rx_buffer_.end(), payload.begin(),
                                               payload.end());
+                    if (stream->rx_buffer_.size() < kMaxStreamRxBufferBytes) {
+                        send_ack = true;
+                        stream->pending_ack_ = false;
+                    } else {
+                        stream->pending_ack_ = true;
+                    }
                 }
                 stream->cv_.notify_all();
-                SendRaw(A_OKAY, stream->local_id_, rid, nullptr, 0);
+                if (send_ack) {
+                    SendRaw(A_OKAY, stream->local_id_, rid, nullptr, 0);
+                }
             } else { // A_CLSE
                 stream->open_ = false;
                 {
@@ -438,14 +466,13 @@ void AdbTransport::HandleIncoming(const Message& hdr, std::vector<uint8_t>& payl
 }
 
 std::shared_ptr<AdbStream> AdbTransport::OpenStream(const std::string& destination) {
-    if (!connected_ || !handle_) return nullptr;
-
     auto stream = std::make_shared<AdbStream>();
-    stream->transport_ = this;
+    stream->transport_slot_ = lifetime_slot_;
     stream->local_id_ = NextLocalId();
 
     {
         std::lock_guard<std::mutex> lk(streams_mu_);
+        if (!connected_.load()) return nullptr;
         streams_by_local_id_[stream->local_id_] = stream;
     }
 
@@ -532,10 +559,17 @@ bool AdbTransport::PushFile(const std::string& remote_path, const std::vector<ui
     if (got >= 8 && std::memcmp(status, "FAIL", 4) == 0) {
         uint32_t msg_len = 0;
         std::memcpy(&msg_len, status + 4, 4);
-        std::string msg(std::min<uint32_t>(msg_len, 512), '\0');
-        if (!msg.empty()) {
-            stream->Read(reinterpret_cast<uint8_t*>(msg.data()), msg.size(), 500);
+        const size_t want = std::min<uint32_t>(msg_len, 512);
+        std::string msg(want, '\0');
+        size_t read_total = 0;
+        while (read_total < want) {
+            bool eof = false;
+            size_t n = stream->Read(reinterpret_cast<uint8_t*>(msg.data()) + read_total,
+                                    want - read_total, 500, &eof);
+            if (n == 0) break;
+            read_total += n;
         }
+        msg.resize(read_total);
         if (error) *error = "adb push FAIL: " + msg;
         stream->Close();
         return false;
@@ -553,25 +587,26 @@ bool AdbTransport::PushFile(const std::string& remote_path, const std::vector<ui
 bool AdbStream::Write(const uint8_t* data, size_t len) {
     size_t off = 0;
     while (off < len) {
-        AdbTransport* t = nullptr;
+        std::shared_ptr<TransportSlot> slot;
         uint32_t rid = 0;
-        uint32_t max_chunk = MAX_PAYLOAD;
         {
             std::unique_lock<std::mutex> lk(mu_);
             if (!cv_.wait_for(lk, std::chrono::milliseconds(kUsbTimeoutMs), [&] {
-                    return write_ready_ || !open_.load() || peer_closed_ || !transport_;
+                    return write_ready_ || !open_.load() || peer_closed_ || !transport_slot_;
                 })) {
                 return false;
             }
-            if (!open_.load() || peer_closed_ || !transport_) return false;
+            if (!open_.load() || peer_closed_ || !transport_slot_) return false;
             rid = remote_id_.load();
             if (rid == 0) return false;
-            t = transport_;
-            max_chunk = std::max<uint32_t>(1, t->max_payload_.load());
+            slot = transport_slot_;
             write_ready_ = false;
         }
+        std::shared_lock<std::shared_mutex> tlk(slot->mu);
+        if (!slot->transport) return false;
+        uint32_t max_chunk = std::max<uint32_t>(1, slot->transport->max_payload_.load());
         uint32_t chunk = static_cast<uint32_t>(std::min<size_t>(len - off, max_chunk));
-        if (!t->SendRaw(A_WRTE, local_id_, rid, data + off, chunk)) {
+        if (!slot->transport->SendRaw(A_WRTE, local_id_, rid, data + off, chunk)) {
             return false;
         }
         off += chunk;
@@ -581,23 +616,42 @@ bool AdbStream::Write(const uint8_t* data, size_t len) {
 
 size_t AdbStream::Read(uint8_t* buf, size_t maxlen, int timeout_ms, bool* out_eof) {
     if (out_eof) *out_eof = false;
-    std::unique_lock<std::mutex> lk(mu_);
-    auto pred = [this] { return !rx_buffer_.empty() || peer_closed_ || !open_.load(); };
-    if (timeout_ms < 0) {
-        cv_.wait(lk, pred);
-    } else {
-        if (!cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms), pred)) {
+    size_t n = 0;
+    bool send_ack = false;
+    uint32_t rid = 0;
+    std::shared_ptr<TransportSlot> slot;
+    {
+        std::unique_lock<std::mutex> lk(mu_);
+        auto pred = [this] { return !rx_buffer_.empty() || peer_closed_ || !open_.load(); };
+        if (timeout_ms < 0) {
+            cv_.wait(lk, pred);
+        } else {
+            if (!cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms), pred)) {
+                return 0;
+            }
+        }
+        if (rx_buffer_.empty()) {
+            if (out_eof) *out_eof = (peer_closed_ || !open_.load());
             return 0;
         }
+        n = std::min(maxlen, rx_buffer_.size());
+        for (size_t i = 0; i < n; ++i) {
+            buf[i] = rx_buffer_.front();
+            rx_buffer_.pop_front();
+        }
+        if (pending_ack_ && rx_buffer_.size() < kMaxStreamRxBufferBytes / 2 && open_.load() &&
+            !peer_closed_ && transport_slot_) {
+            pending_ack_ = false;
+            send_ack = true;
+            rid = remote_id_.load();
+            slot = transport_slot_;
+        }
     }
-    if (rx_buffer_.empty()) {
-        if (out_eof) *out_eof = (peer_closed_ || !open_.load());
-        return 0;
-    }
-    size_t n = std::min(maxlen, rx_buffer_.size());
-    for (size_t i = 0; i < n; ++i) {
-        buf[i] = rx_buffer_.front();
-        rx_buffer_.pop_front();
+    if (send_ack && rid != 0 && slot) {
+        std::shared_lock<std::shared_mutex> tlk(slot->mu);
+        if (slot->transport) {
+            slot->transport->SendRaw(A_OKAY, local_id_, rid, nullptr, 0);
+        }
     }
     return n;
 }
@@ -608,23 +662,25 @@ bool AdbStream::IsEof() {
 }
 
 void AdbStream::Close() {
-    AdbTransport* t = nullptr;
+    std::shared_ptr<TransportSlot> slot;
     uint32_t rid = 0;
     bool was_open = open_.exchange(false);
     {
         std::lock_guard<std::mutex> lk(mu_);
         peer_closed_ = true;
-        t = transport_;
+        pending_ack_ = false;
+        slot = transport_slot_;
         rid = remote_id_.load();
     }
     cv_.notify_all();
-    if (was_open && t && rid != 0) {
-        t->SendRaw(A_CLSE, local_id_, rid, nullptr, 0);
+    if (!slot) return;
+    std::shared_lock<std::shared_mutex> tlk(slot->mu);
+    if (!slot->transport) return;
+    if (was_open && rid != 0) {
+        slot->transport->SendRaw(A_CLSE, local_id_, rid, nullptr, 0);
     }
-    if (t) {
-        std::lock_guard<std::mutex> slk(t->streams_mu_);
-        t->streams_by_local_id_.erase(local_id_);
-    }
+    std::lock_guard<std::mutex> slk(slot->transport->streams_mu_);
+    slot->transport->streams_by_local_id_.erase(local_id_);
 }
 
 } // namespace adb

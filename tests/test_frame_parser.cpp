@@ -76,3 +76,55 @@ TEST_CASE("ReadScrcpyPacket rejects zero-size packets as invalid") {
     ssrcam::ScrcpyPacket pkt;
     CHECK(ssrcam::ReadScrcpyPacket(*sock, &pkt, 100) == ssrcam::PacketReadStatus::kInvalid);
 }
+
+TEST_CASE("ScrcpyStreamReader preserves partial payload across timeout") {
+    auto stream = adb::AdbStream::CreateForTest();
+    std::vector<uint8_t> part1;
+    AppendBe64(part1, ssrcam::kScrcpyPacketFlagKeyFrame | 777ULL);
+    AppendBe32(part1, 5);
+    part1.push_back(0x11);
+    part1.push_back(0x22);
+    stream->PushTestBytes(part1.data(), part1.size(), false);
+
+    auto sock = ssrcam::DeviceSocket::FromStream(stream);
+    ssrcam::ScrcpyStreamReader reader;
+    ssrcam::ScrcpyPacket pkt;
+
+    CHECK(reader.ReadPacket(*sock, &pkt, 50, 20) == ssrcam::PacketReadStatus::kPayloadTimeout);
+    CHECK(reader.HasPartialPacket());
+
+    const uint8_t part2[] = {0x33, 0x44, 0x55};
+    stream->PushTestBytes(part2, sizeof(part2), true);
+
+    CHECK(reader.ReadPacket(*sock, &pkt, 50, 50) == ssrcam::PacketReadStatus::kOk);
+    CHECK_FALSE(reader.HasPartialPacket());
+    CHECK(pkt.is_key_frame);
+    CHECK(pkt.pts_us == 777ULL);
+    CHECK(pkt.payload == std::vector<uint8_t>{0x11, 0x22, 0x33, 0x44, 0x55});
+}
+
+TEST_CASE("Stateless ReadScrcpyPacket distinguishes payload timeout") {
+    auto stream = adb::AdbStream::CreateForTest();
+    std::vector<uint8_t> bytes;
+    AppendBe64(bytes, 999ULL);
+    AppendBe32(bytes, 10);
+    bytes.push_back(0x01);
+    stream->PushTestBytes(bytes.data(), bytes.size(), false);
+
+    auto sock = ssrcam::DeviceSocket::FromStream(stream);
+    ssrcam::ScrcpyPacket pkt;
+    CHECK(ssrcam::ReadScrcpyPacket(*sock, &pkt, 50, 20) ==
+          ssrcam::PacketReadStatus::kPayloadTimeout);
+}
+
+TEST_CASE("DeviceSocket ReadExact with timeout 0 consumes buffered bytes") {
+    auto stream = adb::AdbStream::CreateForTest();
+    const uint8_t data[] = {0xDE, 0xAD, 0xBE, 0xEF};
+    stream->PushTestBytes(data, sizeof(data), false);
+
+    auto sock = ssrcam::DeviceSocket::FromStream(stream);
+    uint8_t out[4] = {};
+    CHECK(sock->ReadExact(out, sizeof(out), 0));
+    CHECK(out[0] == 0xDE);
+    CHECK(out[3] == 0xEF);
+}

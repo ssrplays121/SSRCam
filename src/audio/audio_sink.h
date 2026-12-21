@@ -23,6 +23,8 @@ public:
     virtual bool Start(RingBufferI16& source, std::string* error) = 0;
     virtual void Stop() = 0;
     virtual std::string EndpointName() const { return {}; }
+    virtual bool IsHealthy() const { return true; }
+    virtual std::string LastError() const { return {}; }
 
     static std::vector<AudioEndpointInfo> EnumerateOutputEndpoints();
     static std::unique_ptr<AudioSink> Create();

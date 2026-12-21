@@ -41,6 +41,7 @@ struct ScrcpyPacket {
 enum class PacketReadStatus {
     kOk,
     kTimeout,
+    kPayloadTimeout,
     kClosed,
     kInvalid,
 };
@@ -56,45 +57,87 @@ inline PacketReadStatus ReadStreamCodecId(DeviceSocket& sock, uint32_t* out_code
     return PacketReadStatus::kOk;
 }
 
-// Reads one 12-byte scrcpy frame header + payload (or 12-byte session meta
-// header when PACKET_FLAG_SESSION is set).
-inline PacketReadStatus ReadScrcpyPacket(DeviceSocket& sock, ScrcpyPacket* out,
-                                         int timeout_ms = 500) {
-    uint8_t hdr[12];
-    bool eof = false;
-    if (!sock.ReadExact(hdr, sizeof(hdr), timeout_ms, &eof)) {
-        return eof ? PacketReadStatus::kClosed : PacketReadStatus::kTimeout;
+// Stateful packet reader that preserves partial payload progress across
+// timeouts so slow frames (e.g. 4K keyframes) never desync the stream.
+class ScrcpyStreamReader {
+public:
+    void Reset() {
+        has_header_ = false;
+        payload_offset_ = 0;
+        pending_ = ScrcpyPacket{};
     }
 
-    uint64_t pts_flags = ReadBe64(hdr);
-    if ((pts_flags & kScrcpyPacketFlagSession) != 0) {
-        out->is_session_meta = true;
-        out->is_config = false;
-        out->is_key_frame = false;
-        out->pts_us = 0;
-        out->width = ReadBe32(hdr + 4);
-        out->height = ReadBe32(hdr + 8);
-        out->payload.clear();
+    bool HasPartialPacket() const { return has_header_; }
+
+    PacketReadStatus ReadPacket(DeviceSocket& sock, ScrcpyPacket* out, int header_timeout_ms = 500,
+                                int payload_timeout_ms = 500) {
+        if (!has_header_) {
+            uint8_t hdr[12];
+            bool eof = false;
+            if (!sock.ReadExact(hdr, sizeof(hdr), header_timeout_ms, &eof)) {
+                return eof ? PacketReadStatus::kClosed : PacketReadStatus::kTimeout;
+            }
+
+            uint64_t pts_flags = ReadBe64(hdr);
+            if ((pts_flags & kScrcpyPacketFlagSession) != 0) {
+                out->is_session_meta = true;
+                out->is_config = false;
+                out->is_key_frame = false;
+                out->pts_us = 0;
+                out->width = ReadBe32(hdr + 4);
+                out->height = ReadBe32(hdr + 8);
+                out->payload.clear();
+                return PacketReadStatus::kOk;
+            }
+
+            uint32_t size = ReadBe32(hdr + 8);
+            if (size == 0 || size > (16u << 20)) { // sanity bound: 16 MiB
+                return PacketReadStatus::kInvalid;
+            }
+
+            pending_.is_session_meta = false;
+            pending_.is_config = (pts_flags & kScrcpyPacketFlagConfig) != 0;
+            pending_.is_key_frame = (pts_flags & kScrcpyPacketFlagKeyFrame) != 0;
+            pending_.pts_us = pending_.is_config ? 0 : (pts_flags & kScrcpyPtsMask);
+            pending_.width = 0;
+            pending_.height = 0;
+            pending_.payload.resize(size);
+            payload_offset_ = 0;
+            has_header_ = true;
+        }
+
+        while (payload_offset_ < pending_.payload.size()) {
+            bool eof = false;
+            size_t n = sock.ReadSome(pending_.payload.data() + payload_offset_,
+                                     pending_.payload.size() - payload_offset_,
+                                     payload_timeout_ms, &eof);
+            if (n == 0) {
+                return eof ? PacketReadStatus::kClosed : PacketReadStatus::kPayloadTimeout;
+            }
+            payload_offset_ += n;
+        }
+
+        *out = std::move(pending_);
+        pending_ = ScrcpyPacket{};
+        payload_offset_ = 0;
+        has_header_ = false;
         return PacketReadStatus::kOk;
     }
 
-    uint32_t size = ReadBe32(hdr + 8);
-    if (size == 0 || size > (16u << 20)) { // sanity bound: 16 MiB
-        return PacketReadStatus::kInvalid;
-    }
+private:
+    bool has_header_ = false;
+    size_t payload_offset_ = 0;
+    ScrcpyPacket pending_;
+};
 
-    out->is_session_meta = false;
-    out->is_config = (pts_flags & kScrcpyPacketFlagConfig) != 0;
-    out->is_key_frame = (pts_flags & kScrcpyPacketFlagKeyFrame) != 0;
-    out->pts_us = out->is_config ? 0 : (pts_flags & kScrcpyPtsMask);
-    out->width = 0;
-    out->height = 0;
-    out->payload.resize(size);
-
-    if (!sock.ReadExact(out->payload.data(), size, 5000, &eof)) {
-        return eof ? PacketReadStatus::kClosed : PacketReadStatus::kTimeout;
-    }
-    return PacketReadStatus::kOk;
+// Reads one 12-byte scrcpy frame header + payload (or 12-byte session meta
+// header when PACKET_FLAG_SESSION is set). Note: if kPayloadTimeout is
+// returned, a stateless caller cannot retry without losing sync; prefer
+// ScrcpyStreamReader for live streams.
+inline PacketReadStatus ReadScrcpyPacket(DeviceSocket& sock, ScrcpyPacket* out,
+                                         int timeout_ms = 500, int payload_timeout_ms = 5000) {
+    ScrcpyStreamReader reader;
+    return reader.ReadPacket(sock, out, timeout_ms, payload_timeout_ms);
 }
 
 } // namespace ssrcam

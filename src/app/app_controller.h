@@ -44,16 +44,14 @@ private:
     bool StartInternal(const StreamSettings& settings, std::string* error);
     bool ApplySettingsInternal(const StreamSettings& settings, std::string* error);
     void StopStreamingInternal(); // closes sockets/threads, keeps USB connection
-    void StopStreamingAndUpdateState();
+    void CancelActiveIo();
+    void LaunchStreamingThreads();
     void VideoThreadLoop();
     void AudioThreadLoop();
     void SetState(AppState s);
     void SetError(const std::string& e);
     void SetStatus(const std::string& s);
     void JoinActionThread();
-
-    template <typename Fn>
-    bool DispatchAction(Fn&& fn);
 
     std::mutex mu_;
     AppState state_ = AppState::kDisconnected;
@@ -62,17 +60,18 @@ private:
     adb::AdbTransport transport_;
     std::vector<adb::UsbDeviceInfo> devices_;
     adb::UsbDeviceInfo selected_device_;
-    bool server_jar_pushed_ = false;
 
     StreamSettings settings_;
     bool server_pushed_ = false;
     std::atomic<bool> cancel_action_{false};
+    std::atomic<bool> stream_error_teardown_{false};
     std::atomic<bool> vcam_ready_{false};
     std::atomic<int> active_width_{0};
     std::atomic<int> active_height_{0};
     std::string audio_endpoint_name_;
     std::string status_message_;
 
+    std::mutex io_mu_;
     std::shared_ptr<adb::AdbStream> server_stream_;
     std::thread server_log_thread_;
     std::string server_log_buffer_;
@@ -85,7 +84,6 @@ private:
     std::unique_ptr<VCamSink> vcam_sink_;
     std::unique_ptr<AudioSink> audio_sink_;
     std::unique_ptr<RingBufferI16> audio_ring_;
-    std::string audio_endpoint_;
 
     std::atomic<bool> streaming_threads_running_{false};
     std::thread video_thread_;
